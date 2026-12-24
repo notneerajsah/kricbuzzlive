@@ -1,0 +1,45 @@
+{
+  "name": "krikbuzz-live",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Krikbuzz Live - Real-time cricket match centre with AI commentary, grounded Q&A, predictions, and moderated fan chat",
+  "scripts": {
+    "build": "npm run build:server && npm run build:client",
+    "build:server": "tsc -p tsconfig.server.json",
+    "build:client": "vite build --config client/vite.config.ts",
+    "start": "node dist/server/src/index.js",
+    "dev": "node --watch dist/server/src/index.js",
+    "dev:server": "tsc -p tsconfig.server.json --watch",
+    "dev:client": "vite --config client/vite.config.ts",
+    "test": "node --test dist/tests/contract.test.js",
+    "test:unit": "npm run build:server && node --test dist/tests/unit.test.js",
+    "test:contract": "npm run build:server && node --test dist/tests/contract.test.js",
+    "test:load": "npm run build:server && node dist/tests/load-ws.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "lucide-react": "^0.487.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "ws": "^8.18.1"
+  },
+  "optionalDependencies": {
+    "redis": "^4.7.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.1",
+    "@types/node": "^22.13.10",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/ws": "^8.18.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "@tailwindcss/vite": "^4.1.3",
+    "tailwindcss": "^4.1.3",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2"
+  }
+}
