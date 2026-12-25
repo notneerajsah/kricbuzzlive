@@ -83,6 +83,11 @@ function resolveCommentaryMode(): LLMCommentaryMode {
   return 'per-over';
 }
 
+const rawPerOver = Number(process.env.LLM_COMMENTARY_PER_OVER || 2);
+const llmCommentaryPerOver = Number.isFinite(rawPerOver) && rawPerOver >= 1
+  ? Math.min(6, Math.floor(rawPerOver))
+  : 2;
+
 const rawDailyBgCap = Number(process.env.LLM_MAX_BACKGROUND_CALLS_PER_DAY || 200);
 const llmMaxBackgroundCallsPerDay = Number.isFinite(rawDailyBgCap) && rawDailyBgCap >= 0
   ? Math.floor(rawDailyBgCap)
@@ -106,6 +111,7 @@ export const config = {
   llm: primaryLLM,
   llmProviders,
   llmCommentaryMode: resolveCommentaryMode(),
+  llmCommentaryPerOver,
   llmMaxBackgroundCallsPerDay,
   chatRateLimitMax: 5,
   chatRateLimitWindowMs: 10_000,

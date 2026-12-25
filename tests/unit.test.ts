@@ -230,40 +230,51 @@ test('pruneOldData removes old balls/summaries and caps chat while preserving us
   }
 });
 
-test('shouldUseLLMForBall enforces per-over cap (max 1 LLM commentary/over) and viewer-gating', async () => {
+test('shouldUseLLMForBall enforces per-over cap (default 2 LLM commentaries/over) and viewer-gating', async () => {
   const db = new KrikbuzzDB(':memory:');
   const pubsub = new MatchPubSub();
   const sim = new MatchSimulator(db, pubsub, 'demo', 2500);
   const origLLM = config.llm;
   const origMode = config.llmCommentaryMode;
+  const origPerOver = config.llmCommentaryPerOver;
 
   try {
     config.llm = { provider: 'gemini', apiKey: 'test-key', model: 'gemini-2.5-flash' };
     config.llmCommentaryMode = 'per-over';
+    config.llmCommentaryPerOver = 2;
 
-    // 0 viewers -> NEVER call LLM even on a SIX
+    // 0 viewers -> NEVER call LLM even on a SIX or closing balls
     sim.setViewerCheck(() => false);
     assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 1, over: 1, ballInOver: 1, runsBat: 6, runsTotal: 6 })), false);
     assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 2, over: 1, ballInOver: 6, runsBat: 0, runsTotal: 0 })), false);
 
-    // 1+ viewer online -> max 1 LLM call per over (prefers first 4/6/W, else ball 6)
+    // 1+ viewer online -> max 2 LLM calls per over (prefers 4/6/W, skips 3rd key event)
     sim.setViewerCheck(() => true);
     assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 10, over: 1, ballInOver: 1, runsBat: 0 })), false);
     assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 11, over: 1, ballInOver: 2, runsBat: 1 })), false);
-    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 12, over: 1, ballInOver: 3, runsBat: 4 })), true);
-    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 13, over: 1, ballInOver: 4, runsBat: 6 })), false);
+    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 12, over: 1, ballInOver: 3, runsBat: 4 })), true);  // LLM #1
+    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 13, over: 1, ballInOver: 4, runsBat: 6 })), true);  // LLM #2
     assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 14, over: 1, ballInOver: 5, wicket: true })), false);
     assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 15, over: 1, ballInOver: 6, runsBat: 0 })), false);
 
-    // Over 2 with no boundaries/wickets -> falls back to ball 6
-    for (let b = 1; b <= 5; b++) {
+    // Over 2 with no boundaries/wickets -> fills the 2 slots on balls 5 and 6
+    for (let b = 1; b <= 4; b++) {
       assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 20 + b, over: 2, ballInOver: b, runsBat: 1 })), false);
     }
-    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 26, over: 2, ballInOver: 6, runsBat: 1 })), true);
+    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 25, over: 2, ballInOver: 5, runsBat: 1 })), true); // LLM #1
+    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 26, over: 2, ballInOver: 6, runsBat: 1 })), true); // LLM #2
+
+    // Over 3 with 1 boundary early -> fills slot 1 on ball 1, slot 2 on ball 6
+    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 31, over: 3, ballInOver: 1, runsBat: 4 })), true);  // LLM #1
+    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 32, over: 3, ballInOver: 2, runsBat: 1 })), false);
+    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 33, over: 3, ballInOver: 3, runsBat: 1 })), false);
+    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 34, over: 3, ballInOver: 4, runsBat: 1 })), false);
+    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 35, over: 3, ballInOver: 5, runsBat: 1 })), false);
+    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 36, over: 3, ballInOver: 6, runsBat: 1 })), true);  // LLM #2
 
     // 'off' mode -> always false
     config.llmCommentaryMode = 'off';
-    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 30, over: 3, ballInOver: 6, runsBat: 6 })), false);
+    assert.equal(sim.shouldUseLLMForBall(makeBall({ seq: 40, over: 4, ballInOver: 6, runsBat: 6 })), false);
 
     // Explicit allowLLM: false returns instant grounded fallback with no network call
     const sc = computeScorecard('demo', 1, [makeBall({ seq: 1, runsBat: 4, runsTotal: 4 })], testMeta, 1);
@@ -273,6 +284,7 @@ test('shouldUseLLMForBall enforces per-over cap (max 1 LLM commentary/over) and 
   } finally {
     config.llm = origLLM;
     config.llmCommentaryMode = origMode;
+    config.llmCommentaryPerOver = origPerOver;
     db.close();
   }
 });

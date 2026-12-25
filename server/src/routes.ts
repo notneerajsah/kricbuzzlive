@@ -35,6 +35,7 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
       pubsubMode: pubsub.mode,
       llmProvider: config.llm.provider,
       llmCommentaryMode: config.llmCommentaryMode,
+      llmCommentaryPerOver: config.llmCommentaryPerOver,
       llmBackgroundUsage: getBackgroundLLMStats(),
       wsClients: wsHub.getClientCount(),
       simulatorRunning: simulator.isRunning(),

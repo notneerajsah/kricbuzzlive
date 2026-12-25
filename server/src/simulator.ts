@@ -113,7 +113,7 @@ export class MatchSimulator {
   private running = false;
   private cooldownTicks = 0;
   private hasActiveViewers: (matchId: string) => boolean = () => true;
-  private readonly llmCommentaryUsedOvers = new Set<string>();
+  private readonly llmCommentaryCountByOver = new Map<string, number>();
 
   constructor(
     private readonly db: KrikbuzzDB,
@@ -128,8 +128,9 @@ export class MatchSimulator {
 
   /**
    * Decides whether a ball should invoke the external LLM for commentary.
-   * Defaults to 'per-over': max 1 LLM commentary per over (preferring 4/6/W, else ball 6),
-   * and strictly 0 calls when no viewers are connected.
+   * Defaults to 'per-over': max N LLM commentaries per over (default 2; prefers 4/6/W,
+   * filling any remaining slots on the closing legal balls of the over),
+   * and strictly 0 calls when no viewers are connected (uses grounded fallback instead).
    */
   shouldUseLLMForBall(ball: BallEvent): boolean {
     if (config.llm.provider === 'none') return false;
@@ -140,12 +141,16 @@ export class MatchSimulator {
     if (config.llmCommentaryMode === 'all') return true;
     if (config.llmCommentaryMode === 'events') return isKeyEvent;
 
-    // 'per-over' mode (default): at most 1 LLM commentary call per over
+    // 'per-over' mode (default): at most config.llmCommentaryPerOver LLM calls per over
+    const maxPerOver = config.llmCommentaryPerOver;
     const overKey = `${ball.matchId}:${ball.cycle}:${ball.innings}:${ball.over}`;
-    if (this.llmCommentaryUsedOvers.has(overKey)) return false;
-    const isLastLegalBallOfOver = ball.legalBall && ball.ballInOver >= 6;
-    if (isKeyEvent || isLastLegalBallOfOver) {
-      this.llmCommentaryUsedOvers.add(overKey);
+    const used = this.llmCommentaryCountByOver.get(overKey) || 0;
+    if (used >= maxPerOver) return false;
+
+    const remainingSlots = maxPerOver - used;
+    const mustFillOnLegalBall = ball.legalBall && 6 - ball.ballInOver < remainingSlots;
+    if (isKeyEvent || mustFillOnLegalBall) {
+      this.llmCommentaryCountByOver.set(overKey, used + 1);
       return true;
     }
     return false;
@@ -220,8 +225,8 @@ export class MatchSimulator {
 
   resetCycle(targetMatchId: string = this.matchId): Scorecard {
     const updated = this.db.startNewCycle(targetMatchId);
-    for (const key of this.llmCommentaryUsedOvers) {
-      if (key.startsWith(`${targetMatchId}:`)) this.llmCommentaryUsedOvers.delete(key);
+    for (const key of this.llmCommentaryCountByOver.keys()) {
+      if (key.startsWith(`${targetMatchId}:`)) this.llmCommentaryCountByOver.delete(key);
     }
     const scorecard = computeScorecard(updated.id, updated.cycle, [], updated.meta, updated.last_seq);
     this.pubsub.publish(targetMatchId, {
@@ -255,8 +260,8 @@ export class MatchSimulator {
     // If match finished, loop cleanly to a new cycle while keeping seq monotonically increasing!
     if (currentCard.status === 'completed') {
       match = this.db.startNewCycle(targetMatchId);
-      for (const key of this.llmCommentaryUsedOvers) {
-        if (key.startsWith(`${targetMatchId}:`)) this.llmCommentaryUsedOvers.delete(key);
+      for (const key of this.llmCommentaryCountByOver.keys()) {
+        if (key.startsWith(`${targetMatchId}:`)) this.llmCommentaryCountByOver.delete(key);
       }
       const freshCard = computeScorecard(match.id, match.cycle, [], match.meta, match.last_seq);
       this.pubsub.publish(targetMatchId, {
