@@ -330,10 +330,13 @@ export function useMatchSocket({
         if (pingTimer) window.clearInterval(pingTimer);
         if (disposed) return;
         setStatus('offline');
+        // Add +/-30% jitter to avoid thundering-herd reconnect storms at 15k-100k viewers
+        const jitterFactor = 0.7 + Math.random() * 0.6;
+        const delayMs = Math.round(backoffMs * jitterFactor);
         reconnectTimer = window.setTimeout(() => {
           backoffMs = Math.min(8000, backoffMs * 1.6);
           connect();
-        }, backoffMs);
+        }, delayMs);
       };
 
       ws.onerror = () => {

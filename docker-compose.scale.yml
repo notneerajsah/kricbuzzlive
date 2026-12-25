@@ -1,0 +1,104 @@
+# Horizontal scale deployment template (15k-100k concurrent fans)
+# Run with: docker compose -f docker-compose.scale.yml up --build -d
+# NOTE: For multi-host cloud production beyond 1 machine, swap SQLite for managed PostgreSQL.
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    depends_on:
+      - krikbuzz-ws-1
+      - krikbuzz-ws-2
+      - krikbuzz-ws-3
+      - krikbuzz-ws-4
+    restart: unless-stopped
+
+  # Dedicated single writer running the always-live demo simulator
+  krikbuzz-sim:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: 3000
+      INSTANCE_ID: krikbuzz-sim
+      REDIS_URL: redis://redis:6379
+      SIMULATOR_AUTO_START: "true"
+      DB_PATH: /data/krikbuzz.db
+    volumes:
+      - krikbuzz_scale_data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  krikbuzz-ws-1: &ws_gateway
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: 3000
+      INSTANCE_ID: krikbuzz-ws-1
+      REDIS_URL: redis://redis:6379
+      SIMULATOR_AUTO_START: "false"
+      DB_PATH: /data/krikbuzz.db
+    volumes:
+      - krikbuzz_scale_data:/data
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    depends_on:
+      redis:
+        condition: service_healthy
+      krikbuzz-sim:
+        condition: service_healthy
+    restart: unless-stopped
+
+  krikbuzz-ws-2:
+    <<: *ws_gateway
+    environment:
+      PORT: 3000
+      INSTANCE_ID: krikbuzz-ws-2
+      REDIS_URL: redis://redis:6379
+      SIMULATOR_AUTO_START: "false"
+      DB_PATH: /data/krikbuzz.db
+
+  krikbuzz-ws-3:
+    <<: *ws_gateway
+    environment:
+      PORT: 3000
+      INSTANCE_ID: krikbuzz-ws-3
+      REDIS_URL: redis://redis:6379
+      SIMULATOR_AUTO_START: "false"
+      DB_PATH: /data/krikbuzz.db
+
+  krikbuzz-ws-4:
+    <<: *ws_gateway
+    environment:
+      PORT: 3000
+      INSTANCE_ID: krikbuzz-ws-4
+      REDIS_URL: redis://redis:6379
+      SIMULATOR_AUTO_START: "false"
+      DB_PATH: /data/krikbuzz.db
+
+volumes:
+  krikbuzz_scale_data:

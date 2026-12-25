@@ -68,8 +68,16 @@ export async function createServer(options: {
 
   const server = http.createServer(app);
   const wsHub = new MatchWebSocketHub(server, db, pubsub);
+  // Track cross-instance viewer presence via Redis so dedicated simulator pods know when fans are watching
+  let remoteDemoViewers = false;
+  const presencePoll = setInterval(() => {
+    void pubsub.hasRemoteViewers('demo').then((ok) => {
+      remoteDemoViewers = ok;
+    });
+  }, 10_000);
+  presencePoll.unref();
   // Viewer-gate background LLM calls (commentary & innings summary spend 0 tokens when idle)
-  simulator.setViewerCheck((matchId) => wsHub.getClientCount(matchId) > 0);
+  simulator.setViewerCheck((matchId) => wsHub.getClientCount(matchId) > 0 || (matchId === 'demo' && remoteDemoViewers));
 
   app.use('/api', createApiRouter({ db, pubsub, simulator, wsHub }));
 
@@ -116,6 +124,7 @@ export async function createServer(options: {
   }
 
   const shutdown = async () => {
+    clearInterval(presencePoll);
     simulator.stop();
     wsHub.close();
     await pubsub.close();

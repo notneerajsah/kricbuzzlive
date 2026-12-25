@@ -4,7 +4,8 @@ import { createAuthMiddleware, hashPassword, signToken, toPublicUser, verifyPass
 import { buildFactSheet, computeScorecard, getMaxReplayBalls } from './cricket.js';
 import { askTheMatch, getBackgroundLLMStats, moderateChatMessage } from './ai.js';
 import { isValidBucket } from './predictions.js';
-import { SlidingWindowRateLimiter } from './ratelimit.js';
+import { HybridRateLimiter } from './ratelimit.js';
+import type { AskResult } from './ai.js';
 import type { KrikbuzzDB } from './db.js';
 import type { MatchPubSub } from './pubsub.js';
 import type { MatchSimulator, SimulateOptions } from './simulator.js';
@@ -22,10 +23,21 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
   const { requireAuth, optionalAuth, requireAdmin } = createAuthMiddleware(db);
   const paramId = (val: string | string[] | undefined): string =>
     Array.isArray(val) ? val[0] || '' : val || '';
-  const chatLimiter = new SlidingWindowRateLimiter(
+  const chatLimiter = new HybridRateLimiter(
+    'chat',
     config.chatRateLimitMax,
-    config.chatRateLimitWindowMs
+    config.chatRateLimitWindowMs,
+    () => pubsub.getRedisClient()
   );
+  const askLimiter = new HybridRateLimiter(
+    'ask',
+    20,
+    60_000,
+    () => pubsub.getRedisClient()
+  );
+  // Bounded per-ball cache for Ask the Match so 10k fans asking the same question hit the LLM once
+  const askCache = new Map<string, AskResult>();
+  const ASK_CACHE_MAX = 500;
 
   // Required contract: GET /api/health
   router.get('/health', (_req, res) => {
@@ -309,9 +321,9 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
       return;
     }
 
-    // Rate limit: 5 messages per 10 seconds per user per match
+    // Rate limit: 5 messages per 10 seconds per user per match (Redis-backed across replicas when REDIS_URL is set)
     const rateKey = `${match.id}:${req.user!.id}`;
-    const limitCheck = chatLimiter.check(rateKey);
+    const limitCheck = await chatLimiter.check(rateKey);
     if (!limitCheck.allowed) {
       const retrySec = Math.ceil(limitCheck.retryAfterMs / 1000);
       res.setHeader('Retry-After', String(retrySec));
@@ -369,6 +381,23 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
       return;
     }
 
+    // Lightweight per-user / IP limit to protect LLM quota under heavy fan spikes
+    const askKey = `${match.id}:${req.user?.id || req.ip || 'anon'}`;
+    const askLimit = await askLimiter.check(askKey);
+    if (!askLimit.allowed) {
+      res.status(429).json({ error: 'Too many questions right now. Please wait a few seconds.' });
+      return;
+    }
+
+    // Cache identical normalized questions for the current ball (last_seq)
+    const normalizedQ = question.toLowerCase().replace(/\s+/g, ' ').replace(/[?!.]+$/, '').trim();
+    const cacheKey = `${match.id}:${match.last_seq}:${normalizedQ}`;
+    const cached = askCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
     const cycleBalls = db.getBallsForCycle(match.id, match.cycle);
     const scorecard = computeScorecard(
       match.id,
@@ -380,6 +409,12 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
     );
     const factSheet = buildFactSheet(match.title, match.venue, scorecard, cycleBalls);
     const result = await askTheMatch(question, factSheet);
+
+    if (askCache.size >= ASK_CACHE_MAX) {
+      const oldestKey = askCache.keys().next().value;
+      if (oldestKey) askCache.delete(oldestKey);
+    }
+    askCache.set(cacheKey, result);
 
     res.json(result);
   });

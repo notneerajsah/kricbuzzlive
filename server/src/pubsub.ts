@@ -7,12 +7,24 @@ export type PubSubMessage = Record<string, unknown> & {
   _origin?: string;
 };
 
+export interface RedisCommandClient {
+  publish: (ch: string, msg: string) => Promise<unknown>;
+  set: (key: string, val: string, opts?: { EX?: number }) => Promise<unknown>;
+  keys: (pattern: string) => Promise<string[]>;
+  zRemRangeByScore: (key: string, min: number, max: number) => Promise<number>;
+  zAdd: (key: string, member: { score: number; value: string }) => Promise<number>;
+  zCard: (key: string) => Promise<number>;
+  pExpire: (key: string, ms: number) => Promise<unknown>;
+  quit: () => Promise<unknown>;
+}
+
 /**
  * Pub/Sub event bus for fanning out match events across connected WebSocket clients.
  * Automatically upgrades to Redis pub/sub when REDIS_URL is configured (G1: multi-instance scale).
+ * Also exposes the Redis command client for global rate limiting and cross-instance presence.
  */
 export class MatchPubSub extends EventEmitter {
-  private redisPub: { publish: (ch: string, msg: string) => Promise<unknown>; quit: () => Promise<unknown> } | null = null;
+  private redisPub: RedisCommandClient | null = null;
   private redisSub: {
     pSubscribe: (pattern: string, listener: (msg: string, ch: string) => void) => Promise<unknown>;
     quit: () => Promise<unknown>;
@@ -24,6 +36,10 @@ export class MatchPubSub extends EventEmitter {
     this.setMaxListeners(0);
   }
 
+  getRedisClient(): RedisCommandClient | null {
+    return this.mode === 'redis' ? this.redisPub : null;
+  }
+
   async init(): Promise<void> {
     if (!config.redisUrl) {
       this.mode = 'memory';
@@ -31,7 +47,6 @@ export class MatchPubSub extends EventEmitter {
     }
 
     try {
-      // Dynamic import so Redis is strictly optional when running single-instance
       const redisMod = await import('redis');
       const pub = redisMod.createClient({ url: config.redisUrl });
       const sub = pub.duplicate();
@@ -49,7 +64,7 @@ export class MatchPubSub extends EventEmitter {
         }
       });
 
-      this.redisPub = pub as unknown as typeof this.redisPub;
+      this.redisPub = pub as unknown as RedisCommandClient;
       this.redisSub = sub as unknown as typeof this.redisSub;
       this.mode = 'redis';
       console.log(`[PubSub] Connected to Redis (${config.redisUrl}) — multi-instance fan-out enabled.`);
@@ -83,6 +98,26 @@ export class MatchPubSub extends EventEmitter {
     return () => {
       this.off(channel, listener);
     };
+  }
+
+  /**
+   * Publish this instance's active viewer count so simulator instances know if anyone
+   * is watching on another WebSocket gateway replica (30s TTL).
+   */
+  reportPresence(matchId: string, count: number): void {
+    if (!this.redisPub || count <= 0) return;
+    const key = `krikbuzz:presence:${matchId}:${config.instanceId}`;
+    void this.redisPub.set(key, String(count), { EX: 30 }).catch(() => undefined);
+  }
+
+  async hasRemoteViewers(matchId: string): Promise<boolean> {
+    if (!this.redisPub) return false;
+    try {
+      const keys = await this.redisPub.keys(`krikbuzz:presence:${matchId}:*`);
+      return keys.length > 0;
+    } catch {
+      return false;
+    }
   }
 
   async close(): Promise<void> {
