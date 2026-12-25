@@ -9,12 +9,23 @@ import {
   DEMO_TEAM_IND,
   SHOWCASE_TEAM_ENG,
   SHOWCASE_TEAM_SA,
+  getKeepCycles,
   type BallEvent,
   type ExtraType,
   type MatchMeta,
   type PredictionBucket,
   type WicketType,
 } from './cricket.js';
+
+export const MAX_CHAT_MESSAGES_PER_MATCH = 2000;
+
+export interface PruneResult {
+  keepCycles: number;
+  cutoffCycle: number;
+  deletedBalls: number;
+  deletedSummaries: number;
+  deletedChat: number;
+}
 
 export interface UserRecord {
   id: string;
@@ -394,11 +405,75 @@ export class KrikbuzzDB {
       this.db
         .prepare('UPDATE matches SET cycle = ?, status = ?, meta_json = ?, updated_at = ? WHERE id = ?')
         .run(nextCycle, 'live', JSON.stringify(nextMeta), Date.now(), id);
+      this.pruneOldDataInTx(id, nextCycle, match.max_overs);
       this.db.exec('COMMIT');
+      this.checkpointWal();
       return this.getMatch(id)!;
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
+    }
+  }
+
+  private pruneOldDataInTx(
+    matchId: string,
+    currentCycle: number,
+    maxOvers: number
+  ): PruneResult {
+    const keepCycles = getKeepCycles(maxOvers);
+    const cutoffCycle = currentCycle - keepCycles;
+
+    let deletedBalls = 0;
+    let deletedSummaries = 0;
+    if (cutoffCycle >= 1) {
+      const bRes = this.db
+        .prepare('DELETE FROM balls WHERE match_id = ? AND cycle <= ?')
+        .run(matchId, cutoffCycle);
+      deletedBalls = Number(bRes.changes);
+
+      const sRes = this.db
+        .prepare('DELETE FROM innings_summaries WHERE match_id = ? AND cycle <= ?')
+        .run(matchId, cutoffCycle);
+      deletedSummaries = Number(sRes.changes);
+    }
+
+    const cRes = this.db
+      .prepare(
+        `DELETE FROM chat_messages
+         WHERE match_id = ? AND id NOT IN (
+           SELECT id FROM chat_messages WHERE match_id = ? ORDER BY id DESC LIMIT ?
+         )`
+      )
+      .run(matchId, matchId, MAX_CHAT_MESSAGES_PER_MATCH);
+    const deletedChat = Number(cRes.changes);
+
+    return { keepCycles, cutoffCycle, deletedBalls, deletedSummaries, deletedChat };
+  }
+
+  /**
+   * Prunes old match cycles of balls/summaries and caps chat history.
+   * Never deletes users or predictions, and never resets matches.last_seq.
+   */
+  pruneOldData(matchId: string): PruneResult {
+    const match = this.getMatch(matchId);
+    if (!match) throw new Error(`Match ${matchId} not found`);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.pruneOldDataInTx(matchId, match.cycle, match.max_overs);
+      this.db.exec('COMMIT');
+      this.checkpointWal();
+      return result;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  checkpointWal(): void {
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // Safe to skip when another reader momentarily holds a snapshot
     }
   }
 

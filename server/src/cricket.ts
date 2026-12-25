@@ -339,6 +339,24 @@ export function bucketForRuns(runs: number): PredictionBucket {
   return '11+';
 }
 
+/**
+ * Format-aware WebSocket/REST replay cap covering 1 full match + extras headroom.
+ * T20 (20 ov) -> 300 balls | ODI (50 ov) -> 750 balls | clamped to [60, 1000].
+ */
+export function getMaxReplayBalls(maxOvers: number): number {
+  const safeOvers = Number.isFinite(maxOvers) && maxOvers > 0 ? maxOvers : 20;
+  return Math.min(1000, Math.max(60, Math.round(safeOvers * 15)));
+}
+
+/**
+ * Format-aware cycle retention keeping ~3,000 ball rows per match (~1.5-2 MB on disk).
+ * T20 (20 ov) -> 10 cycles | ODI (50 ov) -> 4 cycles | minimum 2 cycles.
+ */
+export function getKeepCycles(maxOvers: number): number {
+  const safeOvers = Number.isFinite(maxOvers) && maxOvers > 0 ? maxOvers : 20;
+  return Math.max(2, Math.floor(3000 / Math.max(1, safeOvers * 14)));
+}
+
 export function ballDisplayToken(ball: Pick<BallEvent, 'wicket' | 'extraType' | 'runsBat' | 'runsExtras' | 'runsTotal'>): string {
   if (ball.wicket) return 'W';
   if (ball.extraType === 'wide') return ball.runsExtras > 1 ? `WD+${ball.runsExtras - 1}` : 'WD';

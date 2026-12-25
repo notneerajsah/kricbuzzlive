@@ -5,9 +5,12 @@ import {
   DEMO_TEAM_AUS,
   DEMO_TEAM_IND,
   formatOvers,
+  getKeepCycles,
+  getMaxReplayBalls,
   type BallEvent,
   type MatchMeta,
 } from '../server/src/cricket.js';
+import { KrikbuzzDB, MAX_CHAT_MESSAGES_PER_MATCH } from '../server/src/db.js';
 import { scorePredictionBucket } from '../server/src/predictions.js';
 import { SlidingWindowRateLimiter } from '../server/src/ratelimit.js';
 import { moderateChatMessage, verifyNumericGrounding } from '../server/src/ai.js';
@@ -119,4 +122,107 @@ test('moderateChatMessage allows cricket banter and blocks abuse', async () => {
   assert.equal((await moderateChatMessage('That was a poor delivery, easy four')).allowed, true);
   assert.equal((await moderateChatMessage('I will kill you moron')).allowed, false);
   assert.equal((await moderateChatMessage('you fucking idiot')).allowed, false);
+});
+
+test('format-aware replay cap and retention helpers scale for T20 and ODI', () => {
+  // T20 (20 overs): 300 replay balls, keep 10 cycles
+  assert.equal(getMaxReplayBalls(20), 300);
+  assert.equal(getKeepCycles(20), 10);
+  // ODI (50 overs): 750 replay balls, keep 4 cycles
+  assert.equal(getMaxReplayBalls(50), 750);
+  assert.equal(getKeepCycles(50), 4);
+  // Safety bounds
+  assert.equal(getMaxReplayBalls(2), 60);
+  assert.equal(getMaxReplayBalls(90), 1000);
+  assert.equal(getKeepCycles(90), 2);
+});
+
+test('pruneOldData removes old balls/summaries and caps chat while preserving users, predictions, and last_seq', () => {
+  const db = new KrikbuzzDB(':memory:');
+  try {
+    const user = db.createUser({
+      email: 'persist@test.com',
+      name: 'Persist Fan',
+      passwordHash: 'salt:hash',
+      role: 'fan',
+    });
+
+    // Seed 12 cycles of a T20 match (keepCycles = 10 -> cycles 1 and 2 must be pruned)
+    for (let c = 1; c <= 12; c++) {
+      if (c > 1) db.startNewCycle('demo');
+      db.insertBall({
+        matchId: 'demo',
+        cycle: c,
+        innings: 1,
+        over: 1,
+        ballInOver: 1,
+        legalBall: true,
+        striker: 'Rohit Sharma',
+        nonStriker: 'Yashasvi Jaiswal',
+        bowler: 'Mitchell Starc',
+        runsBat: 1,
+        runsExtras: 0,
+        extraType: null,
+        runsTotal: 1,
+        wicket: false,
+        wicketType: null,
+        dismissedBatter: null,
+        commentary: `Ball cycle ${c}`,
+        commentarySource: 'grounded-fallback',
+        ts: Date.now(),
+      });
+      db.saveInningsSummary({
+        matchId: 'demo',
+        cycle: c,
+        innings: 1,
+        summaryText: `Cycle ${c}`,
+        highlights: ['h1', 'h2', 'h3'],
+        source: 'grounded-fallback',
+        ts: Date.now(),
+      });
+      if (c === 1) {
+        db.createPrediction({
+          matchId: 'demo',
+          cycle: 1,
+          userId: user.id,
+          innings: 1,
+          over: 2,
+          bucket: '6-10',
+        });
+      }
+    }
+
+    // Seed more than MAX_CHAT_MESSAGES_PER_MATCH chat rows
+    for (let i = 0; i < MAX_CHAT_MESSAGES_PER_MATCH + 25; i++) {
+      db.insertChatMessage({
+        matchId: 'demo',
+        userId: user.id,
+        userName: user.name,
+        userRole: 'fan',
+        text: `msg ${i}`,
+      });
+    }
+
+    const stats = db.pruneOldData('demo');
+    assert.equal(stats.keepCycles, 10);
+    assert.equal(stats.deletedChat, 25);
+
+    const remainingBalls = db.getBallsSince('demo', 0, 100);
+    assert.equal(remainingBalls.length, 10);
+    assert.equal(remainingBalls[0].cycle, 3);
+    assert.equal(remainingBalls[9].cycle, 12);
+
+    // Monotonic last_seq never reset
+    assert.equal(db.getMatch('demo')!.last_seq, 12);
+    // Users and predictions are NEVER deleted
+    assert.ok(db.getUserById(user.id));
+    assert.equal(db.getUserPredictions('demo', 1, user.id).length, 1);
+    // Old innings summaries pruned
+    assert.equal(db.getInningsSummaries('demo', 1).length, 0);
+    assert.equal(db.getInningsSummaries('demo', 12).length, 1);
+    // Chat capped
+    assert.equal(db.getRecentChat('demo', MAX_CHAT_MESSAGES_PER_MATCH + 50).length, MAX_CHAT_MESSAGES_PER_MATCH);
+  } finally {
+    db.close();
+  }
 });

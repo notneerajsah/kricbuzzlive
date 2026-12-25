@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { config } from './config.js';
 import { createAuthMiddleware, hashPassword, signToken, toPublicUser, verifyPassword } from './auth.js';
-import { buildFactSheet, computeScorecard } from './cricket.js';
+import { buildFactSheet, computeScorecard, getMaxReplayBalls } from './cricket.js';
 import { askTheMatch, moderateChatMessage } from './ai.js';
 import { isValidBucket } from './predictions.js';
 import { SlidingWindowRateLimiter } from './ratelimit.js';
@@ -183,8 +183,11 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
       res.status(400).json({ error: 'Query param "since" must be a non-negative integer.' });
       return;
     }
-    const limitRaw = req.query.limit !== undefined ? Number(req.query.limit) : 500;
-    const limit = Number.isFinite(limitRaw) ? Math.min(2000, Math.max(1, Math.floor(limitRaw))) : 500;
+    const defaultLimit = getMaxReplayBalls(match.max_overs);
+    const limitRaw = req.query.limit !== undefined ? Number(req.query.limit) : defaultLimit;
+    const limit = Number.isFinite(limitRaw)
+      ? Math.min(2000, Math.max(1, Math.floor(limitRaw)))
+      : defaultLimit;
 
     const balls = db.getBallsSince(match.id, Math.floor(since), limit);
     res.json({ balls, lastSeq: match.last_seq, cycle: match.cycle });

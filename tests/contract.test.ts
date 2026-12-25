@@ -211,3 +211,79 @@ test('full required contract: health, auth, roles, simulate, replay, predictions
   assert.equal(askRefuse.status, 200);
   assert.equal(askRefuse.body.refused, true);
 });
+
+test('WebSocket ?since=0 replay is capped to 1 full T20 match (300 balls) with replayTruncated=true', async () => {
+  // Seed enough balls directly so demo has > 300 balls
+  const before = bundle.db.getMatch('demo')!.last_seq;
+  const toInsert = Math.max(0, 315 - before);
+  for (let i = 0; i < toInsert; i++) {
+    bundle.db.insertBall({
+      matchId: 'demo',
+      cycle: 1,
+      innings: 1,
+      over: 1,
+      ballInOver: 1,
+      legalBall: true,
+      striker: 'Rohit Sharma',
+      nonStriker: 'Yashasvi Jaiswal',
+      bowler: 'Mitchell Starc',
+      runsBat: 1,
+      runsExtras: 0,
+      extraType: null,
+      runsTotal: 1,
+      wicket: false,
+      wicketType: null,
+      dismissedBatter: null,
+      commentary: 'Seeded ball',
+      commentarySource: 'grounded-fallback',
+      ts: Date.now(),
+    });
+  }
+  const latestSeq = bundle.db.getMatch('demo')!.last_seq;
+  assert.ok(latestSeq > 300);
+
+  const replayedSeqs: number[] = [];
+  let helloMsg: { replayTruncated?: boolean; maxReplayBalls?: number; replayingFrom?: number } = {};
+
+  await new Promise<void>((resolve, reject) => {
+    const ws = new WebSocket(`${wsUrl}?matchId=demo&since=0`);
+    const timer = setTimeout(() => {
+      ws.close();
+      reject(new Error(`Timed out; got ${replayedSeqs.length} balls`));
+    }, 5000);
+
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString()) as {
+        type: string;
+        seq?: number;
+        replayTruncated?: boolean;
+        maxReplayBalls?: number;
+        replayingFrom?: number;
+      };
+      if (msg.type === 'hello') {
+        helloMsg = msg;
+      }
+      if (msg.type === 'ball' && typeof msg.seq === 'number') {
+        replayedSeqs.push(msg.seq);
+        if (replayedSeqs.length === 300) {
+          clearTimeout(timer);
+          ws.close();
+          resolve();
+        }
+      }
+    });
+    ws.on('error', reject);
+  });
+
+  assert.equal(helloMsg.replayTruncated, true);
+  assert.equal(helloMsg.maxReplayBalls, 300);
+  assert.equal(helloMsg.replayingFrom, latestSeq - 300);
+  assert.equal(replayedSeqs.length, 300);
+  assert.equal(replayedSeqs[0], latestSeq - 300 + 1);
+  assert.equal(replayedSeqs[replayedSeqs.length - 1], latestSeq);
+
+  // REST default limit on T20 match should also match 300 balls
+  const restBalls = await apiJson('/api/matches/demo/balls?since=0');
+  assert.equal(restBalls.status, 200);
+  assert.equal((restBalls.body.balls as unknown[]).length, 300);
+});

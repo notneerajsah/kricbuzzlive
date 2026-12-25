@@ -1,7 +1,7 @@
 import type { Server as HttpServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { config } from './config.js';
-import { computeScorecard } from './cricket.js';
+import { computeScorecard, getMaxReplayBalls } from './cricket.js';
 import type { KrikbuzzDB } from './db.js';
 import type { MatchPubSub, PubSubMessage } from './pubsub.js';
 
@@ -141,6 +141,11 @@ export class MatchWebSocketHub {
       latestMatch.status === 'upcoming' ? 'upcoming' : undefined
     );
 
+    const maxReplayBalls = getMaxReplayBalls(latestMatch.max_overs);
+    const minReplaySeq = Math.max(0, latestMatch.last_seq - maxReplayBalls);
+    const replayTruncated = sinceSeq !== null && sinceSeq < minReplaySeq;
+    const effectiveSince = sinceSeq !== null ? Math.max(sinceSeq, minReplaySeq) : null;
+
     this.safeSend(socket, {
       type: 'hello',
       matchId,
@@ -148,7 +153,9 @@ export class MatchWebSocketHub {
       pubsubMode: this.pubsub.mode,
       cycle: latestMatch.cycle,
       lastSeq: latestMatch.last_seq,
-      replayingFrom: sinceSeq,
+      replayingFrom: effectiveSince,
+      replayTruncated,
+      maxReplayBalls,
       scorecard,
       recentBalls: sinceSeq === null ? cycleBalls.slice(-30) : undefined,
       summaries: this.db.getInningsSummaries(matchId, latestMatch.cycle),
@@ -157,11 +164,14 @@ export class MatchWebSocketHub {
       viewerCount: this.getClientCount(matchId),
     });
 
-    // M3: Replay EVERY missed ball (seq > sinceSeq) strictly in ascending order BEFORE any live ball
-    if (sinceSeq !== null) {
-      let cursor = sinceSeq;
-      while (socket.readyState === WebSocket.OPEN) {
-        const chunk = this.db.getBallsSince(matchId, cursor, 500);
+    // M3: Replay missed balls (capped to 1 full match format) strictly in ascending order BEFORE any live ball
+    if (effectiveSince !== null) {
+      let cursor = effectiveSince;
+      let sentReplayed = 0;
+      while (socket.readyState === WebSocket.OPEN && sentReplayed < maxReplayBalls) {
+        const remaining = maxReplayBalls - sentReplayed;
+        const batchSize = Math.min(500, remaining);
+        const chunk = this.db.getBallsSince(matchId, cursor, batchSize);
         if (chunk.length === 0) break;
         for (const ball of chunk) {
           this.safeSend(socket, {
@@ -171,8 +181,9 @@ export class MatchWebSocketHub {
           });
           lastSentSeq = ball.seq;
           cursor = ball.seq;
+          sentReplayed += 1;
         }
-        if (chunk.length < 500) break;
+        if (chunk.length < batchSize) break;
       }
     } else {
       // Fresh client receives live balls strictly after current last_seq
