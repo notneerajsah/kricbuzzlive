@@ -71,6 +71,37 @@ const OUT_OF_SCOPE_PATTERNS: RegExp[] = [
   /\b(sachin|dhoni|lara|ponting|warne|kallis|babar|root|williamson|smith)\b/i,
 ];
 
+const PROVIDER_COOLDOWN_MS = 60_000;
+const providerCooldownUntil = new Map<string, number>();
+
+let bgDay = new Date().toISOString().slice(0, 10);
+let bgCallsUsedToday = 0;
+
+function resetBgBudgetIfNewDay(): void {
+  const today = new Date().toISOString().slice(0, 10);
+  if (today !== bgDay) {
+    bgDay = today;
+    bgCallsUsedToday = 0;
+  }
+}
+
+export function getBackgroundLLMStats(): { day: string; usedToday: number; dailyLimit: number } {
+  resetBgBudgetIfNewDay();
+  return {
+    day: bgDay,
+    usedToday: bgCallsUsedToday,
+    dailyLimit: config.llmMaxBackgroundCallsPerDay,
+  };
+}
+
+function tryConsumeBackgroundBudget(): boolean {
+  resetBgBudgetIfNewDay();
+  if (config.llmMaxBackgroundCallsPerDay <= 0) return false;
+  if (bgCallsUsedToday >= config.llmMaxBackgroundCallsPerDay) return false;
+  bgCallsUsedToday += 1;
+  return true;
+}
+
 async function callSingleProvider(
   llm: typeof config.llm,
   systemPrompt: string,
@@ -79,15 +110,26 @@ async function callSingleProvider(
 ): Promise<string | null> {
   if (llm.provider === 'none' || !llm.apiKey) return null;
 
+  const cooldownKey = `${llm.provider}:${llm.model}`;
+  const cooldownUntil = providerCooldownUntil.get(cooldownKey) || 0;
+  if (Date.now() < cooldownUntil) return null;
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 7000);
 
   try {
-
     if (llm.provider === 'gemini') {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         llm.model
       )}:generateContent?key=${encodeURIComponent(llm.apiKey)}`;
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0.2,
+        maxOutputTokens: maxTokens,
+      };
+      // Disable hidden thinking tokens on Gemini 2.5 models so output tokens stay minimal
+      if (llm.model.includes('2.5')) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -95,13 +137,15 @@ async function callSingleProvider(
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: {
-            temperature: 0.2,
-            maxOutputTokens: maxTokens,
-          },
+          generationConfig,
         }),
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        if (res.status === 429 || res.status === 404) {
+          providerCooldownUntil.set(cooldownKey, Date.now() + PROVIDER_COOLDOWN_MS);
+        }
+        return null;
+      }
       const data = (await res.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       };
@@ -126,7 +170,12 @@ async function callSingleProvider(
           ],
         }),
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        if (res.status === 429 || res.status === 404) {
+          providerCooldownUntil.set(cooldownKey, Date.now() + PROVIDER_COOLDOWN_MS);
+        }
+        return null;
+      }
       const data = (await res.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
@@ -239,9 +288,17 @@ function buildFallbackCommentary(ball: BallEvent, scorecard: Scorecard): string 
   ]);
 }
 
-export async function generateBallCommentary(ball: BallEvent, scorecard: Scorecard): Promise<CommentaryResult> {
+export async function generateBallCommentary(
+  ball: BallEvent,
+  scorecard: Scorecard,
+  opts: { allowLLM?: boolean } = {}
+): Promise<CommentaryResult> {
   const fallback = buildFallbackCommentary(ball, scorecard);
-  if (config.llm.provider === 'none') {
+  if (
+    opts.allowLLM === false ||
+    config.llm.provider === 'none' ||
+    !tryConsumeBackgroundBudget()
+  ) {
     return { commentary: fallback, source: 'grounded-fallback' };
   }
 
@@ -327,7 +384,7 @@ export async function moderateChatMessage(text: string): Promise<ModerationResul
     };
   }
 
-  // Optional LLM moderation pass for subtle harassment/toxicity
+  // Optional LLM moderation pass for subtle harassment/toxicity (user-triggered, never capped by background budget)
   if (config.llm.provider !== 'none') {
     const verdict = await callLLM(
       'You are a live sports chat moderator. Respond with ONLY valid JSON: {"allowed": true/false, "category": "none"|"abuse"|"hate"|"threat"|"spam", "reason": "short reason or empty"}. Allow normal cricket banter, cheering, criticism of bad shots, and excitement. Block harassment, slurs, profanity, threats, and scams.',
@@ -693,7 +750,8 @@ export async function askTheMatch(question: string, factSheet: MatchFactSheet): 
 // ---- G2: Innings summary with 3 grounded highlights ----
 export async function generateInningsSummary(
   inn: InningsScorecard,
-  matchTitle: string
+  matchTitle: string,
+  opts: { allowLLM?: boolean } = {}
 ): Promise<InningsSummaryResult> {
   const topBatter = [...inn.batters].sort((a, b) => b.runs - a.runs || a.balls - b.balls)[0];
   const bestBowler = [...inn.bowlers].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0];
@@ -722,7 +780,11 @@ export async function generateInningsSummary(
   const targetNote = inn.innings === 1 ? ` ${inn.bowlingTeam} need ${inn.runs + 1} to win.` : '';
   const fallbackSummary = `${inn.battingTeam} posted ${inn.runs}/${inn.wickets} in ${inn.overs} overs (RR ${inn.runRate}).${targetNote}`;
 
-  if (config.llm.provider !== 'none') {
+  if (
+    opts.allowLLM !== false &&
+    config.llm.provider !== 'none' &&
+    tryConsumeBackgroundBudget()
+  ) {
     const payload = {
       matchTitle,
       innings: inn.innings,

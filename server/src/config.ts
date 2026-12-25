@@ -75,6 +75,19 @@ const simulatorIntervalMs = Number.isFinite(rawInterval)
   ? Math.max(250, Math.min(3000, Math.round(rawInterval)))
   : 2500;
 
+export type LLMCommentaryMode = 'per-over' | 'events' | 'all' | 'off';
+
+function resolveCommentaryMode(): LLMCommentaryMode {
+  const raw = (process.env.LLM_COMMENTARY_MODE || 'per-over').trim().toLowerCase();
+  if (raw === 'off' || raw === 'events' || raw === 'all' || raw === 'per-over') return raw;
+  return 'per-over';
+}
+
+const rawDailyBgCap = Number(process.env.LLM_MAX_BACKGROUND_CALLS_PER_DAY || 200);
+const llmMaxBackgroundCallsPerDay = Number.isFinite(rawDailyBgCap) && rawDailyBgCap >= 0
+  ? Math.floor(rawDailyBgCap)
+  : 200;
+
 const llmProviders = detectLLMProviders();
 const primaryLLM: LLMConfig = llmProviders[0] || { provider: 'none', apiKey: '', model: 'grounded-local' };
 
@@ -92,6 +105,8 @@ export const config = {
   redisUrl: (process.env.REDIS_URL || '').trim(),
   llm: primaryLLM,
   llmProviders,
+  llmCommentaryMode: resolveCommentaryMode(),
+  llmMaxBackgroundCallsPerDay,
   chatRateLimitMax: 5,
   chatRateLimitWindowMs: 10_000,
 };

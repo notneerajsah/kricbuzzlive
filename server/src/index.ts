@@ -68,6 +68,8 @@ export async function createServer(options: {
 
   const server = http.createServer(app);
   const wsHub = new MatchWebSocketHub(server, db, pubsub);
+  // Viewer-gate background LLM calls (commentary & innings summary spend 0 tokens when idle)
+  simulator.setViewerCheck((matchId) => wsHub.getClientCount(matchId) > 0);
 
   app.use('/api', createApiRouter({ db, pubsub, simulator, wsHub }));
 

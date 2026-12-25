@@ -112,6 +112,8 @@ export class MatchSimulator {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private cooldownTicks = 0;
+  private hasActiveViewers: (matchId: string) => boolean = () => true;
+  private readonly llmCommentaryUsedOvers = new Set<string>();
 
   constructor(
     private readonly db: KrikbuzzDB,
@@ -119,6 +121,35 @@ export class MatchSimulator {
     private readonly matchId: string = 'demo',
     private readonly intervalMs: number = config.simulatorIntervalMs
   ) {}
+
+  setViewerCheck(fn: (matchId: string) => boolean): void {
+    this.hasActiveViewers = fn;
+  }
+
+  /**
+   * Decides whether a ball should invoke the external LLM for commentary.
+   * Defaults to 'per-over': max 1 LLM commentary per over (preferring 4/6/W, else ball 6),
+   * and strictly 0 calls when no viewers are connected.
+   */
+  shouldUseLLMForBall(ball: BallEvent): boolean {
+    if (config.llm.provider === 'none') return false;
+    if (config.llmCommentaryMode === 'off') return false;
+    if (!this.hasActiveViewers(ball.matchId)) return false;
+
+    const isKeyEvent = ball.wicket || ball.runsBat === 4 || ball.runsBat === 6;
+    if (config.llmCommentaryMode === 'all') return true;
+    if (config.llmCommentaryMode === 'events') return isKeyEvent;
+
+    // 'per-over' mode (default): at most 1 LLM commentary call per over
+    const overKey = `${ball.matchId}:${ball.cycle}:${ball.innings}:${ball.over}`;
+    if (this.llmCommentaryUsedOvers.has(overKey)) return false;
+    const isLastLegalBallOfOver = ball.legalBall && ball.ballInOver >= 6;
+    if (isKeyEvent || isLastLegalBallOfOver) {
+      this.llmCommentaryUsedOvers.add(overKey);
+      return true;
+    }
+    return false;
+  }
 
   isRunning(): boolean {
     return this.running;
@@ -136,9 +167,9 @@ export class MatchSimulator {
         const res = this.step({ generateAsyncCommentary: false });
         if (res.ball) seededSteps.push({ ball: res.ball, scorecard: res.scorecard });
       }
-      // Patch immediate grounded commentary using each ball's exact scorecard snapshot
+      // Patch immediate grounded commentary using each ball's exact scorecard snapshot (0 LLM tokens on boot!)
       for (const s of seededSteps) {
-        void this.attachCommentary(s.ball, s.scorecard);
+        void this.attachCommentary(s.ball, s.scorecard, false);
       }
     }
 
@@ -189,6 +220,9 @@ export class MatchSimulator {
 
   resetCycle(targetMatchId: string = this.matchId): Scorecard {
     const updated = this.db.startNewCycle(targetMatchId);
+    for (const key of this.llmCommentaryUsedOvers) {
+      if (key.startsWith(`${targetMatchId}:`)) this.llmCommentaryUsedOvers.delete(key);
+    }
     const scorecard = computeScorecard(updated.id, updated.cycle, [], updated.meta, updated.last_seq);
     this.pubsub.publish(targetMatchId, {
       type: 'match_reset',
@@ -221,6 +255,9 @@ export class MatchSimulator {
     // If match finished, loop cleanly to a new cycle while keeping seq monotonically increasing!
     if (currentCard.status === 'completed') {
       match = this.db.startNewCycle(targetMatchId);
+      for (const key of this.llmCommentaryUsedOvers) {
+        if (key.startsWith(`${targetMatchId}:`)) this.llmCommentaryUsedOvers.delete(key);
+      }
       const freshCard = computeScorecard(match.id, match.cycle, [], match.meta, match.last_seq);
       this.pubsub.publish(targetMatchId, {
         type: 'match_reset',
@@ -358,8 +395,11 @@ export class MatchSimulator {
         .getInningsSummaries(match.id, match.cycle)
         .some((s) => s.innings === innings);
       if (!alreadyExists) {
+        const allowSummaryLLM = this.hasActiveViewers(match.id);
         void (async () => {
-          const summary = await generateInningsSummary(finishedInn, match.title);
+          const summary = await generateInningsSummary(finishedInn, match.title, {
+            allowLLM: allowSummaryLLM,
+          });
           const record = {
             matchId: match.id,
             cycle: match.cycle,
@@ -380,15 +420,20 @@ export class MatchSimulator {
 
     // 6. M6(a): Generate AI commentary asynchronously so it NEVER blocks live fan-out!
     if (generateAsync) {
-      void this.attachCommentary(insertedBall, updatedScorecard);
+      const allowLLM = this.shouldUseLLMForBall(insertedBall);
+      void this.attachCommentary(insertedBall, updatedScorecard, allowLLM);
     }
 
     return { ball: insertedBall, scorecard: updatedScorecard };
   }
 
-  private async attachCommentary(ball: BallEvent, scorecard: Scorecard): Promise<void> {
+  private async attachCommentary(
+    ball: BallEvent,
+    scorecard: Scorecard,
+    allowLLM: boolean
+  ): Promise<void> {
     try {
-      const { commentary, source } = await generateBallCommentary(ball, scorecard);
+      const { commentary, source } = await generateBallCommentary(ball, scorecard, { allowLLM });
       this.db.updateBallCommentary(ball.matchId, ball.seq, commentary, source);
       this.pubsub.publish(ball.matchId, {
         type: 'commentary',

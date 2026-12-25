@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { config } from './config.js';
 import { createAuthMiddleware, hashPassword, signToken, toPublicUser, verifyPassword } from './auth.js';
 import { buildFactSheet, computeScorecard, getMaxReplayBalls } from './cricket.js';
-import { askTheMatch, moderateChatMessage } from './ai.js';
+import { askTheMatch, getBackgroundLLMStats, moderateChatMessage } from './ai.js';
 import { isValidBucket } from './predictions.js';
 import { SlidingWindowRateLimiter } from './ratelimit.js';
 import type { KrikbuzzDB } from './db.js';
@@ -34,6 +34,8 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
       instanceId: config.instanceId,
       pubsubMode: pubsub.mode,
       llmProvider: config.llm.provider,
+      llmCommentaryMode: config.llmCommentaryMode,
+      llmBackgroundUsage: getBackgroundLLMStats(),
       wsClients: wsHub.getClientCount(),
       simulatorRunning: simulator.isRunning(),
       ts: Date.now(),
