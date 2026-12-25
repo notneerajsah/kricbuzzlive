@@ -1,0 +1,50 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  krikbuzz-1:
+    build: .
+    environment:
+      PORT: 3000
+      INSTANCE_ID: krikbuzz-1
+      REDIS_URL: redis://redis:6379
+      SIMULATOR_AUTO_START: "true"
+      DB_PATH: /data/krikbuzz.db
+      JWT_SECRET: replace-with-shared-production-secret
+    ports:
+      - "3001:3000"
+    volumes:
+      - krikbuzz_data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  krikbuzz-2:
+    build: .
+    environment:
+      PORT: 3000
+      INSTANCE_ID: krikbuzz-2
+      REDIS_URL: redis://redis:6379
+      SIMULATOR_AUTO_START: "false"
+      DB_PATH: /data/krikbuzz.db
+      JWT_SECRET: replace-with-shared-production-secret
+    ports:
+      - "3002:3000"
+    volumes:
+      - krikbuzz_data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  krikbuzz_data:
