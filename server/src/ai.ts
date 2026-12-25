@@ -147,9 +147,19 @@ async function callSingleProvider(
         return null;
       }
       const data = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+          finishReason?: string;
+        }>;
       };
-      return data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+      const parts = data.candidates?.[0]?.content?.parts;
+      if (!Array.isArray(parts)) return null;
+      const joined = parts
+        .filter((p) => !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('')
+        .trim();
+      return joined || null;
     }
 
     if (llm.baseUrl) {
@@ -725,7 +735,7 @@ export async function askTheMatch(question: string, factSheet: MatchFactSheet): 
   const raw = await callLLM(
     systemPrompt,
     `MATCH_DATA:\n${JSON.stringify(serializableFacts)}\n\nQUESTION: ${q}`,
-    180
+    260
   );
 
   if (!raw) return local;
