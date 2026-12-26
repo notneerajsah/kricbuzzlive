@@ -17,7 +17,6 @@ Requires **Node.js 22+** (uses built-in `node:sqlite` — zero native builds or 
 ```bash
 git clone https://github.com/notneerajsah/kricbuzzlive.git
 cd krikbuzzlive
-cp .env.example .env
 npm install
 npm run build
 npm start
@@ -48,41 +47,6 @@ docker compose -f docker-compose.scale.yml up --build -d
 ### 4. Production Deployment (Render Blueprint)
 
 Included [render.yaml](./render.yaml) builds and serves both the API/WebSocket hub and the built React PWA from a single container using [Dockerfile](./Dockerfile). Set `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` for permanent cloud persistence on Render Free Tier, and `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` + `PUBLIC_URL` for Google Sign-In.
-
----
-
-## Environment Configuration (`.env.example`)
-
-Copy [`.env.example`](./.env.example) to `.env` and configure as needed:
-
-| Variable | Default | Required | Purpose |
-| --- | --- | --- | --- |
-| `PORT` | `3000` | No | HTTP & WebSocket server port |
-| `NODE_ENV` | `development` | No | Runtime mode (`production` on deploy) |
-| `DB_PATH` | `./data/krikbuzz.db` | No | Local SQLite WAL file path (use `/data/krikbuzz.db` with a persistent disk) |
-| `TURSO_DATABASE_URL` | *(empty)* | No | Optional Turso Cloud SQLite URL (`libsql://...`) for permanent persistence on ephemeral hosts |
-| `TURSO_AUTH_TOKEN` | *(empty)* | No | Auth token for Turso Cloud SQLite |
-| `JWT_SECRET` | *(auto-generated)* | Yes (prod) | Secret for signing HS256 JWTs and OAuth CSRF state tokens (32+ chars in prod) |
-| `ADMIN_EMAIL` | `admin@krikbuzz.live` | No | Seeded server-side admin account email |
-| `ADMIN_PASSWORD` | `Admin@12345` | Yes (prod) | Seeded admin password (override with a strong password in production) |
-| `ADMIN_NAME` | `Match Admin` | No | Display name for seeded admin account |
-| `SIMULATOR_INTERVAL_MS` | `2500` | No | Ball delivery interval in ms (clamped to `250–3000ms`) |
-| `SIMULATOR_AUTO_START` | `true` | No | Set `true` on **only 1** instance in multi-instance deployments |
-| `REDIS_URL` | *(empty)* | No | Optional Redis URL enabling cross-instance WS pub/sub, global rate limiting, and viewer presence |
-| `GEMINI_API_KEY` | *(empty)* | No | Primary LLM provider key (auto-disables `2.5` thinking tokens for low cost) |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | No | Gemini model ID |
-| `GROQ_API_KEY` | *(empty)* | No | Automatic fallback LLM provider key if Gemini fails or hits `429` |
-| `GROQ_MODEL` | `openai/gpt-oss-20b` | No | Groq model ID |
-| `OPENROUTER_API_KEY` | *(empty)* | No | Additional optional fallback LLM provider key |
-| `OPENROUTER_MODEL` | `meta-llama/llama-3.1-8b-instruct:free` | No | OpenRouter model ID |
-| `OPENAI_API_KEY` | *(empty)* | No | Additional optional fallback LLM provider key |
-| `OPENAI_MODEL` | `gpt-4o-mini` | No | OpenAI model ID |
-| `LLM_COMMENTARY_MODE` | `per-over` | No | `per-over` (default), `events` (`4`/`6`/`W`), `all`, or `off` |
-| `LLM_COMMENTARY_PER_OVER` | `2` | No | Max live LLM commentaries per over in `per-over` mode (when viewers are active) |
-| `LLM_MAX_BACKGROUND_CALLS_PER_DAY` | `200` | No | Hard daily cap for background commentary & innings summaries (never caps Ask or Moderation) |
-| `PUBLIC_URL` | *(auto-detected)* | No | Canonical HTTPS origin for Google OAuth callbacks (e.g. `https://krikbuzz-live-qkvv.onrender.com`) |
-| `GOOGLE_CLIENT_ID` | *(empty)* | No | Google OAuth 2.0 Client ID |
-| `GOOGLE_CLIENT_SECRET` | *(empty)* | No | Google OAuth 2.0 Client Secret |
 
 ---
 
