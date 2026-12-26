@@ -6,6 +6,7 @@ import express from 'express';
 import cors from 'cors';
 import { config } from './config.js';
 import { KrikbuzzDB } from './db.js';
+import { TursoSync } from './turso.js';
 import { MatchPubSub } from './pubsub.js';
 import { MatchSimulator } from './simulator.js';
 import { MatchWebSocketHub } from './ws.js';
@@ -27,6 +28,11 @@ export async function createServer(options: {
   simulatorIntervalMs?: number;
 } = {}): Promise<ServerBundle> {
   const db = new KrikbuzzDB(options.dbPath ?? config.dbPath);
+  const turso = new TursoSync();
+  // Only hydrate from Turso Cloud when using a persistent/default DB (never in isolated :memory: tests)
+  if ((options.dbPath ?? config.dbPath) !== ':memory:') {
+    await turso.initAndSync(db);
+  }
   const pubsub = new MatchPubSub();
   await pubsub.init();
 
@@ -129,6 +135,7 @@ export async function createServer(options: {
     wsHub.close();
     await pubsub.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await turso.close();
     db.close();
   };
 

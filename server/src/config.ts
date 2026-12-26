@@ -70,6 +70,8 @@ function resolveJwtSecret(dbPath: string): string {
 }
 
 const dbPath = process.env.DB_PATH || path.resolve(process.cwd(), 'data', 'krikbuzz.db');
+const tursoUrl = (process.env.TURSO_DATABASE_URL || '').trim();
+const tursoAuthToken = (process.env.TURSO_AUTH_TOKEN || '').trim();
 const rawInterval = Number(process.env.SIMULATOR_INTERVAL_MS || 2500);
 const simulatorIntervalMs = Number.isFinite(rawInterval)
   ? Math.max(250, Math.min(3000, Math.round(rawInterval)))
@@ -103,6 +105,8 @@ export const config = {
   instanceId: process.env.INSTANCE_ID || `node-${process.pid}`,
   publicUrl,
   dbPath,
+  tursoUrl,
+  tursoAuthToken,
   jwtSecret: resolveJwtSecret(dbPath),
   jwtExpiresInSeconds: 60 * 60 * 24 * 7, // 7 days
   adminEmail: (process.env.ADMIN_EMAIL || 'admin@krikbuzz.live').toLowerCase().trim(),

@@ -288,3 +288,74 @@ test('shouldUseLLMForBall enforces per-over cap (default 2 LLM commentaries/over
     db.close();
   }
 });
+
+test('Turso sync hook mirrors writes and snapshot hydration restores full state cleanly', () => {
+  const source = new KrikbuzzDB(':memory:');
+  const replica = new KrikbuzzDB(':memory:');
+  try {
+    const mirrored: Array<{ sql: string; args: Array<string | number | null> }> = [];
+    source.setSyncHook((sql, args) => mirrored.push({ sql, args }));
+    assert.equal(source.getMode(), 'turso');
+    assert.equal(replica.getMode(), 'sqlite');
+
+    const user = source.createUser({
+      email: 'aravkumar@gmail.com',
+      name: 'Arav',
+      passwordHash: 'salt:hash',
+      role: 'fan',
+    });
+    source.insertBall({
+      matchId: 'demo',
+      cycle: 1,
+      innings: 1,
+      over: 1,
+      ballInOver: 1,
+      legalBall: true,
+      striker: 'Rohit Sharma',
+      nonStriker: 'Yashasvi Jaiswal',
+      bowler: 'Mitchell Starc',
+      runsBat: 4,
+      runsExtras: 0,
+      extraType: null,
+      runsTotal: 4,
+      wicket: false,
+      wicketType: null,
+      dismissedBatter: null,
+      commentary: 'Four!',
+      commentarySource: 'grounded-fallback',
+      ts: Date.now(),
+    });
+    source.createPrediction({
+      matchId: 'demo',
+      cycle: 1,
+      userId: user.id,
+      innings: 1,
+      over: 2,
+      bucket: '6-10',
+    });
+    source.insertChatMessage({
+      matchId: 'demo',
+      userId: user.id,
+      userName: user.name,
+      userRole: 'fan',
+      text: 'Go India!',
+    });
+
+    // Writes were mirrored in order (user, ball, match.last_seq, prediction, chat)
+    assert.ok(mirrored.length >= 5);
+    assert.match(mirrored[0].sql, /INSERT INTO users/i);
+
+    // Snapshot round-trip restores everything into a fresh empty DB (simulating Render wakeup!)
+    const snap = source.exportSnapshot();
+    replica.hydrateFromSnapshot(snap);
+
+    assert.equal(replica.getUserByEmail('aravkumar@gmail.com')?.name, 'Arav');
+    assert.equal(replica.getMatch('demo')?.last_seq, 1);
+    assert.equal(replica.getBallsSince('demo', 0, 10).length, 1);
+    assert.equal(replica.getUserPredictions('demo', 1, user.id).length, 1);
+    assert.equal(replica.getRecentChat('demo', 10).length, 1);
+  } finally {
+    source.close();
+    replica.close();
+  }
+});

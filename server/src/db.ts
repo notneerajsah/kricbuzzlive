@@ -103,8 +103,19 @@ export interface InningsSummaryRecord {
   ts: number;
 }
 
+export interface TursoSnapshot {
+  users: Array<Record<string, string | number | null>>;
+  matches: Array<Record<string, string | number | null>>;
+  balls: Array<Record<string, string | number | null>>;
+  predictions: Array<Record<string, string | number | null>>;
+  chatMessages: Array<Record<string, string | number | null>>;
+  inningsSummaries: Array<Record<string, string | number | null>>;
+}
+
 export class KrikbuzzDB {
   private readonly db: DatabaseSync;
+  private syncHook: ((sql: string, args: Array<string | number | null>) => void) | null = null;
+  private flushHook: (() => Promise<void>) | null = null;
 
   constructor(dbPath: string = config.dbPath) {
     if (dbPath !== ':memory:') {
@@ -117,6 +128,124 @@ export class KrikbuzzDB {
     this.initSchema();
     this.migrateUsersTable();
     this.seed();
+  }
+
+  setSyncHook(
+    onWrite: ((sql: string, args: Array<string | number | null>) => void) | null,
+    onFlush?: (() => Promise<void>) | null
+  ): void {
+    this.syncHook = onWrite;
+    this.flushHook = onFlush ?? null;
+  }
+
+  getMode(): 'turso' | 'sqlite' {
+    return this.syncHook ? 'turso' : 'sqlite';
+  }
+
+  async flushCloud(): Promise<void> {
+    if (this.flushHook) await this.flushHook();
+  }
+
+  private mirror(sql: string, args: Array<string | number | null>): void {
+    if (this.syncHook) this.syncHook(sql, args);
+  }
+
+  exportSnapshot(): TursoSnapshot {
+    return {
+      users: this.db.prepare('SELECT * FROM users').all() as Array<Record<string, string | number | null>>,
+      matches: this.db.prepare('SELECT * FROM matches').all() as Array<Record<string, string | number | null>>,
+      balls: this.db.prepare('SELECT * FROM balls ORDER BY seq ASC').all() as Array<Record<string, string | number | null>>,
+      predictions: this.db.prepare('SELECT * FROM predictions ORDER BY id ASC').all() as Array<Record<string, string | number | null>>,
+      chatMessages: this.db.prepare('SELECT * FROM chat_messages ORDER BY id ASC').all() as Array<Record<string, string | number | null>>,
+      inningsSummaries: this.db.prepare('SELECT * FROM innings_summaries ORDER BY ts ASC').all() as Array<Record<string, string | number | null>>,
+    };
+  }
+
+  hydrateFromSnapshot(snapshot: TursoSnapshot): void {
+    this.db.exec('PRAGMA foreign_keys = OFF;');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.exec('DELETE FROM innings_summaries;');
+      this.db.exec('DELETE FROM chat_messages;');
+      this.db.exec('DELETE FROM predictions;');
+      this.db.exec('DELETE FROM balls;');
+      this.db.exec('DELETE FROM matches;');
+      this.db.exec('DELETE FROM users;');
+
+      const insUser = this.db.prepare(
+        `INSERT INTO users (id, email, name, password_hash, role, auth_provider, avatar_url, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const u of snapshot.users) {
+        insUser.run(
+          u.id, u.email, u.name, u.password_hash, u.role,
+          u.auth_provider ?? 'local', u.avatar_url ?? null, u.created_at
+        );
+      }
+
+      const insMatch = this.db.prepare(
+        `INSERT INTO matches (id, title, team_a, team_a_short, team_b, team_b_short, format, max_overs, venue, status, cycle, last_seq, meta_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const m of snapshot.matches) {
+        insMatch.run(
+          m.id, m.title, m.team_a, m.team_a_short, m.team_b, m.team_b_short, m.format,
+          m.max_overs, m.venue, m.status, m.cycle, m.last_seq, m.meta_json, m.updated_at
+        );
+      }
+
+      const insBall = this.db.prepare(
+        `INSERT INTO balls (
+           id, match_id, seq, cycle, innings, over_num, ball_in_over, legal_ball,
+           striker, non_striker, bowler, runs_bat, runs_extras, extra_type,
+           runs_total, wicket, wicket_type, dismissed_batter, commentary, commentary_source, ts
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const b of snapshot.balls) {
+        insBall.run(
+          b.id, b.match_id, b.seq, b.cycle, b.innings, b.over_num, b.ball_in_over, b.legal_ball,
+          b.striker, b.non_striker, b.bowler, b.runs_bat, b.runs_extras, b.extra_type ?? null,
+          b.runs_total, b.wicket, b.wicket_type ?? null, b.dismissed_batter ?? null,
+          b.commentary ?? '', b.commentary_source ?? 'pending', b.ts
+        );
+      }
+
+      const insPred = this.db.prepare(
+        `INSERT INTO predictions (
+           id, match_id, cycle, user_id, innings, over_num, bucket, status,
+           actual_runs, actual_bucket, points, created_at, scored_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const p of snapshot.predictions) {
+        insPred.run(
+          p.id, p.match_id, p.cycle, p.user_id, p.innings, p.over_num, p.bucket, p.status,
+          p.actual_runs ?? null, p.actual_bucket ?? null, p.points ?? null, p.created_at, p.scored_at ?? null
+        );
+      }
+
+      const insChat = this.db.prepare(
+        `INSERT INTO chat_messages (id, match_id, user_id, user_name, user_role, text, ts)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const c of snapshot.chatMessages) {
+        insChat.run(c.id, c.match_id, c.user_id, c.user_name, c.user_role, c.text, c.ts);
+      }
+
+      const insSum = this.db.prepare(
+        `INSERT INTO innings_summaries (id, match_id, cycle, innings, summary_text, highlights_json, source, ts)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const s of snapshot.inningsSummaries) {
+        insSum.run(s.id, s.match_id, s.cycle, s.innings, s.summary_text, s.highlights_json, s.source, s.ts);
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    } finally {
+      this.db.exec('PRAGMA foreign_keys = ON;');
+    }
   }
 
   private migrateUsersTable(): void {
@@ -340,12 +469,13 @@ export class KrikbuzzDB {
     const authProvider = input.authProvider || 'local';
     const avatarUrl = input.avatarUrl ?? null;
     const createdAt = Date.now();
-    this.db
-      .prepare(
-        `INSERT INTO users (id, email, name, password_hash, role, auth_provider, avatar_url, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(id, email, input.name.trim(), input.passwordHash, input.role, authProvider, avatarUrl, createdAt);
+    const sql = `INSERT INTO users (id, email, name, password_hash, role, auth_provider, avatar_url, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+    const args: Array<string | number | null> = [
+      id, email, input.name.trim(), input.passwordHash, input.role, authProvider, avatarUrl, createdAt,
+    ];
+    this.db.prepare(sql).run(...args);
+    this.mirror(sql, args);
     return {
       id,
       email,
@@ -372,9 +502,10 @@ export class KrikbuzzDB {
         throw new Error('Admin accounts must sign in with email and password.');
       }
       if (input.avatarUrl && input.avatarUrl !== existing.avatar_url) {
-        this.db
-          .prepare('UPDATE users SET avatar_url = ? WHERE id = ?')
-          .run(input.avatarUrl, existing.id);
+        const sql = 'UPDATE users SET avatar_url = ? WHERE id = ?';
+        const args: Array<string | number | null> = [input.avatarUrl, existing.id];
+        this.db.prepare(sql).run(...args);
+        this.mirror(sql, args);
       }
       return this.getUserById(existing.id)!;
     }
@@ -440,9 +571,11 @@ export class KrikbuzzDB {
   }
 
   updateMatchStatus(id: string, status: MatchRecord['status']): void {
-    this.db
-      .prepare('UPDATE matches SET status = ?, updated_at = ? WHERE id = ?')
-      .run(status, Date.now(), id);
+    const now = Date.now();
+    const sql = 'UPDATE matches SET status = ?, updated_at = ? WHERE id = ?';
+    const args: Array<string | number | null> = [status, now, id];
+    this.db.prepare(sql).run(...args);
+    this.mirror(sql, args);
   }
 
   startNewCycle(id: string): MatchRecord {
@@ -459,9 +592,12 @@ export class KrikbuzzDB {
         inningsOrder: flippedOrder,
         toss: `${battingFirstTeam} won the toss and elected to bat first`,
       };
-      this.db
-        .prepare('UPDATE matches SET cycle = ?, status = ?, meta_json = ?, updated_at = ? WHERE id = ?')
-        .run(nextCycle, 'live', JSON.stringify(nextMeta), Date.now(), id);
+      const now = Date.now();
+      const metaJson = JSON.stringify(nextMeta);
+      const updSql = 'UPDATE matches SET cycle = ?, status = ?, meta_json = ?, updated_at = ? WHERE id = ?';
+      const updArgs: Array<string | number | null> = [nextCycle, 'live', metaJson, now, id];
+      this.db.prepare(updSql).run(...updArgs);
+      this.mirror(updSql, updArgs);
       this.pruneOldDataInTx(id, nextCycle, match.max_overs);
       this.db.exec('COMMIT');
       this.checkpointWal();
@@ -483,26 +619,24 @@ export class KrikbuzzDB {
     let deletedBalls = 0;
     let deletedSummaries = 0;
     if (cutoffCycle >= 1) {
-      const bRes = this.db
-        .prepare('DELETE FROM balls WHERE match_id = ? AND cycle <= ?')
-        .run(matchId, cutoffCycle);
+      const bSql = 'DELETE FROM balls WHERE match_id = ? AND cycle <= ?';
+      const bRes = this.db.prepare(bSql).run(matchId, cutoffCycle);
       deletedBalls = Number(bRes.changes);
+      if (deletedBalls > 0) this.mirror(bSql, [matchId, cutoffCycle]);
 
-      const sRes = this.db
-        .prepare('DELETE FROM innings_summaries WHERE match_id = ? AND cycle <= ?')
-        .run(matchId, cutoffCycle);
+      const sSql = 'DELETE FROM innings_summaries WHERE match_id = ? AND cycle <= ?';
+      const sRes = this.db.prepare(sSql).run(matchId, cutoffCycle);
       deletedSummaries = Number(sRes.changes);
+      if (deletedSummaries > 0) this.mirror(sSql, [matchId, cutoffCycle]);
     }
 
-    const cRes = this.db
-      .prepare(
-        `DELETE FROM chat_messages
+    const cSql = `DELETE FROM chat_messages
          WHERE match_id = ? AND id NOT IN (
            SELECT id FROM chat_messages WHERE match_id = ? ORDER BY id DESC LIMIT ?
-         )`
-      )
-      .run(matchId, matchId, MAX_CHAT_MESSAGES_PER_MATCH);
+         )`;
+    const cRes = this.db.prepare(cSql).run(matchId, matchId, MAX_CHAT_MESSAGES_PER_MATCH);
     const deletedChat = Number(cRes.changes);
+    if (deletedChat > 0) this.mirror(cSql, [matchId, matchId, MAX_CHAT_MESSAGES_PER_MATCH]);
 
     return { keepCycles, cutoffCycle, deletedBalls, deletedSummaries, deletedChat };
   }
@@ -570,46 +704,55 @@ export class KrikbuzzDB {
       if (!matchRow) throw new Error(`Match ${ball.matchId} not found`);
 
       const nextSeq = Number(matchRow.last_seq) + 1;
-      const result = this.db
-        .prepare(
-          `INSERT INTO balls (
+      const ballSql = `INSERT INTO balls (
             match_id, seq, cycle, innings, over_num, ball_in_over, legal_ball,
             striker, non_striker, bowler, runs_bat, runs_extras, extra_type,
             runs_total, wicket, wicket_type, dismissed_batter, commentary, commentary_source, ts
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          ball.matchId,
-          nextSeq,
-          ball.cycle,
-          ball.innings,
-          ball.over,
-          ball.ballInOver,
-          ball.legalBall ? 1 : 0,
-          ball.striker,
-          ball.nonStriker,
-          ball.bowler,
-          ball.runsBat,
-          ball.runsExtras,
-          ball.extraType,
-          ball.runsTotal,
-          ball.wicket ? 1 : 0,
-          ball.wicketType,
-          ball.dismissedBatter,
-          ball.commentary || '',
-          ball.commentarySource || 'pending',
-          ball.ts
-        );
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      const ballArgs: Array<string | number | null> = [
+        ball.matchId,
+        nextSeq,
+        ball.cycle,
+        ball.innings,
+        ball.over,
+        ball.ballInOver,
+        ball.legalBall ? 1 : 0,
+        ball.striker,
+        ball.nonStriker,
+        ball.bowler,
+        ball.runsBat,
+        ball.runsExtras,
+        ball.extraType,
+        ball.runsTotal,
+        ball.wicket ? 1 : 0,
+        ball.wicketType,
+        ball.dismissedBatter,
+        ball.commentary || '',
+        ball.commentarySource || 'pending',
+        ball.ts,
+      ];
+      const result = this.db.prepare(ballSql).run(...ballArgs);
 
-      this.db
-        .prepare('UPDATE matches SET last_seq = ?, updated_at = ? WHERE id = ?')
-        .run(nextSeq, ball.ts, ball.matchId);
+      const mSql = 'UPDATE matches SET last_seq = ?, updated_at = ? WHERE id = ?';
+      const mArgs: Array<string | number | null> = [nextSeq, ball.ts, ball.matchId];
+      this.db.prepare(mSql).run(...mArgs);
 
       this.db.exec('COMMIT');
 
+      const insertedId = Number(result.lastInsertRowid);
+      this.mirror(
+        `INSERT OR REPLACE INTO balls (
+           id, match_id, seq, cycle, innings, over_num, ball_in_over, legal_ball,
+           striker, non_striker, bowler, runs_bat, runs_extras, extra_type,
+           runs_total, wicket, wicket_type, dismissed_batter, commentary, commentary_source, ts
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [insertedId, ...ballArgs]
+      );
+      this.mirror(mSql, mArgs);
+
       return {
         ...ball,
-        id: Number(result.lastInsertRowid),
+        id: insertedId,
         seq: nextSeq,
       };
     } catch (err) {
@@ -619,9 +762,10 @@ export class KrikbuzzDB {
   }
 
   updateBallCommentary(matchId: string, seq: number, commentary: string, source: 'llm' | 'grounded-fallback'): void {
-    this.db
-      .prepare('UPDATE balls SET commentary = ?, commentary_source = ? WHERE match_id = ? AND seq = ?')
-      .run(commentary, source, matchId, seq);
+    const sql = 'UPDATE balls SET commentary = ?, commentary_source = ? WHERE match_id = ? AND seq = ?';
+    const args: Array<string | number | null> = [commentary, source, matchId, seq];
+    this.db.prepare(sql).run(...args);
+    this.mirror(sql, args);
   }
 
   getBallsSince(matchId: string, sinceSeq: number, limit = 500): BallEvent[] {
@@ -703,8 +847,15 @@ export class KrikbuzzDB {
       )
       .run(input.matchId, input.cycle, input.userId, input.innings, input.over, input.bucket, now);
 
+    const id = Number(res.lastInsertRowid);
+    this.mirror(
+      `INSERT OR IGNORE INTO predictions (id, match_id, cycle, user_id, innings, over_num, bucket, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      [id, input.matchId, input.cycle, input.userId, input.innings, input.over, input.bucket, now]
+    );
+
     return {
-      id: Number(res.lastInsertRowid),
+      id,
       matchId: input.matchId,
       cycle: input.cycle,
       userId: input.userId,
@@ -736,13 +887,13 @@ export class KrikbuzzDB {
   }
 
   markPredictionScored(id: number, actualRuns: number, actualBucket: PredictionBucket, points: number): void {
-    this.db
-      .prepare(
-        `UPDATE predictions
+    const scoredAt = Date.now();
+    const sql = `UPDATE predictions
          SET status = 'scored', actual_runs = ?, actual_bucket = ?, points = ?, scored_at = ?
-         WHERE id = ?`
-      )
-      .run(actualRuns, actualBucket, points, Date.now(), id);
+         WHERE id = ?`;
+    const args: Array<string | number | null> = [actualRuns, actualBucket, points, scoredAt, id];
+    this.db.prepare(sql).run(...args);
+    this.mirror(sql, args);
   }
 
   getUserPredictions(matchId: string, cycle: number, userId: string): PredictionRecord[] {
@@ -801,8 +952,14 @@ export class KrikbuzzDB {
          VALUES (?, ?, ?, ?, ?, ?)`
       )
       .run(input.matchId, input.userId, input.userName, input.userRole, input.text, ts);
+    const id = Number(res.lastInsertRowid);
+    this.mirror(
+      `INSERT OR REPLACE INTO chat_messages (id, match_id, user_id, user_name, user_role, text, ts)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, input.matchId, input.userId, input.userName, input.userRole, input.text, ts]
+    );
     return {
-      id: Number(res.lastInsertRowid),
+      id,
       matchId: input.matchId,
       userId: input.userId,
       userName: input.userName,
@@ -833,25 +990,24 @@ export class KrikbuzzDB {
 
   // ---- Innings Summaries (G2) ----
   saveInningsSummary(input: InningsSummaryRecord): void {
-    this.db
-      .prepare(
-        `INSERT INTO innings_summaries (match_id, cycle, innings, summary_text, highlights_json, source, ts)
+    const sql = `INSERT INTO innings_summaries (match_id, cycle, innings, summary_text, highlights_json, source, ts)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(match_id, cycle, innings) DO UPDATE SET
            summary_text = excluded.summary_text,
            highlights_json = excluded.highlights_json,
            source = excluded.source,
-           ts = excluded.ts`
-      )
-      .run(
-        input.matchId,
-        input.cycle,
-        input.innings,
-        input.summaryText,
-        JSON.stringify(input.highlights),
-        input.source,
-        input.ts
-      );
+           ts = excluded.ts`;
+    const args: Array<string | number | null> = [
+      input.matchId,
+      input.cycle,
+      input.innings,
+      input.summaryText,
+      JSON.stringify(input.highlights),
+      input.source,
+      input.ts,
+    ];
+    this.db.prepare(sql).run(...args);
+    this.mirror(sql, args);
   }
 
   getInningsSummaries(matchId: string, cycle: number): InningsSummaryRecord[] {

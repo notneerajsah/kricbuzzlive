@@ -58,6 +58,7 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
     res.json({
       status: 'ok',
       instanceId: config.instanceId,
+      database: db.getMode(),
       pubsubMode: pubsub.mode,
       llmProvider: config.llm.provider,
       llmCommentaryMode: config.llmCommentaryMode,
@@ -70,7 +71,7 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
   });
 
   // ---- Auth (M1) ----
-  router.post('/auth/signup', (req, res) => {
+  router.post('/auth/signup', async (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
@@ -101,6 +102,7 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
       passwordHash: hashPassword(password),
       role: 'fan',
     });
+    await db.flushCloud();
     const token = signToken(user);
     res.status(201).json({ token, user: toPublicUser(user) });
   });
@@ -175,6 +177,7 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
     try {
       const profile = await exchangeOAuthCode(provider, code, req);
       const user = db.upsertOAuthUser(profile);
+      await db.flushCloud();
       const token = signToken(user);
       // Pass token in URL fragment (#) so browsers never send it in server HTTP logs / Referer
       res.redirect(`/#oauth_token=${encodeURIComponent(token)}`);

@@ -37,6 +37,11 @@ services:
         value: "2"
       - key: LLM_MAX_BACKGROUND_CALLS_PER_DAY
         value: "200"
+      # Persistent Cloud SQLite via Turso (keeps users/leaderboard across Free Tier sleeps & redeploys!)
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
       # Optional Google OAuth 2.0 credentials
       - key: PUBLIC_URL
         sync: false
