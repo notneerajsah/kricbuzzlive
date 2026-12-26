@@ -113,14 +113,6 @@ export const config = {
       clientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
       clientSecret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
     },
-    facebook: {
-      clientId: (process.env.FACEBOOK_APP_ID || '').trim(),
-      clientSecret: (process.env.FACEBOOK_APP_SECRET || '').trim(),
-    },
-    github: {
-      clientId: (process.env.GITHUB_CLIENT_ID || '').trim(),
-      clientSecret: (process.env.GITHUB_CLIENT_SECRET || '').trim(),
-    },
   },
   simulatorIntervalMs,
   simulatorAutoStart: process.env.SIMULATOR_AUTO_START !== 'false',

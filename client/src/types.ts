@@ -12,7 +12,7 @@ export interface User {
 }
 
 export interface OAuthProviderInfo {
-  id: 'google' | 'facebook' | 'github';
+  id: 'google';
   name: string;
   enabled: boolean;
   envKeys: [string, string];

@@ -288,11 +288,11 @@ test('WebSocket ?since=0 replay is capped to 1 full T20 match (300 balls) with r
   assert.equal((restBalls.body.balls as unknown[]).length, 300);
 });
 
-test('social OAuth endpoints: providers list, unconfigured 501, unknown 404, CSRF state rejection', async () => {
+test('Google OAuth endpoints: providers list, unconfigured 501, unknown 404, CSRF state rejection', async () => {
   const providersRes = await apiJson('/api/auth/providers');
   assert.equal(providersRes.status, 200);
   const providers = providersRes.body.providers as Array<{ id: string; enabled: boolean }>;
-  assert.deepEqual(providers.map((p) => p.id), ['google', 'facebook', 'github']);
+  assert.deepEqual(providers.map((p) => p.id), ['google']);
 
   const unknownRes = await fetch(`${baseUrl}/api/auth/oauth/unknown`, {
     headers: { Accept: 'application/json' },
