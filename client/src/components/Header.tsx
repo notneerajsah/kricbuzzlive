@@ -170,6 +170,16 @@ export function Header({
 
           {user ? (
             <div className="flex items-center gap-1.5 pl-1">
+              {user.avatarUrl && (
+                <img
+                  src={user.avatarUrl}
+                  alt=""
+                  width={28}
+                  height={28}
+                  referrerPolicy="no-referrer"
+                  className="h-7 w-7 rounded-full border border-emerald-500/40 object-cover hidden sm:block"
+                />
+              )}
               <div className="hidden sm:flex flex-col items-end leading-tight">
                 <span className="text-xs font-semibold text-slate-100 max-w-[110px] truncate">{user.name}</span>
                 <span className="text-[10px] uppercase tracking-wider text-emerald-400">{user.role}</span>

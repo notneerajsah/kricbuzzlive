@@ -1,6 +1,20 @@
 import { Router } from 'express';
 import { config } from './config.js';
-import { createAuthMiddleware, hashPassword, signToken, toPublicUser, verifyPassword } from './auth.js';
+import {
+  createAuthMiddleware,
+  hashPassword,
+  signToken,
+  toPublicUser,
+  verifyOAuthState,
+  verifyPassword,
+} from './auth.js';
+import {
+  buildOAuthRedirectUrl,
+  exchangeOAuthCode,
+  isOAuthProvider,
+  isProviderEnabled,
+  listOAuthProviders,
+} from './oauth.js';
 import { buildFactSheet, computeScorecard, getMaxReplayBalls } from './cricket.js';
 import { askTheMatch, getBackgroundLLMStats, moderateChatMessage } from './ai.js';
 import { isValidBucket } from './predictions.js';
@@ -112,6 +126,62 @@ export function createApiRouter({ db, pubsub, simulator, wsHub }: RouteDeps): Ro
 
   router.get('/auth/me', requireAuth, (req, res) => {
     res.json({ user: req.user });
+  });
+
+  // ---- Social OAuth 2.0 (Google, Facebook, GitHub) ----
+  router.get('/auth/providers', (_req, res) => {
+    res.json({ providers: listOAuthProviders() });
+  });
+
+  router.get('/auth/oauth/:provider', (req, res) => {
+    const provider = paramId(req.params.provider).toLowerCase();
+    if (!isOAuthProvider(provider)) {
+      res.status(404).json({ error: `Unsupported OAuth provider '${provider}'.` });
+      return;
+    }
+    if (!isProviderEnabled(provider)) {
+      const msg = `${provider} login is not configured yet. Add its client ID & secret environment variables on the server.`;
+      if (String(req.headers.accept || '').includes('text/html')) {
+        res.redirect(`/#auth_error=${encodeURIComponent(msg)}`);
+        return;
+      }
+      res.status(501).json({ error: msg, provider, enabled: false });
+      return;
+    }
+    res.redirect(buildOAuthRedirectUrl(provider, req));
+  });
+
+  router.get('/auth/oauth/:provider/callback', async (req, res) => {
+    const provider = paramId(req.params.provider).toLowerCase();
+    if (!isOAuthProvider(provider)) {
+      res.redirect(`/#auth_error=${encodeURIComponent('Unsupported login provider.')}`);
+      return;
+    }
+    if (req.query.error) {
+      const desc = typeof req.query.error_description === 'string'
+        ? req.query.error_description
+        : 'Social login was cancelled.';
+      res.redirect(`/#auth_error=${encodeURIComponent(desc)}`);
+      return;
+    }
+
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    if (!code || !state || !verifyOAuthState(state, provider)) {
+      res.status(400).redirect(`/#auth_error=${encodeURIComponent('Invalid or expired login state. Please try again.')}`);
+      return;
+    }
+
+    try {
+      const profile = await exchangeOAuthCode(provider, code, req);
+      const user = db.upsertOAuthUser(profile);
+      const token = signToken(user);
+      // Pass token in URL fragment (#) so browsers never send it in server HTTP logs / Referer
+      res.redirect(`/#oauth_token=${encodeURIComponent(token)}`);
+    } catch (err) {
+      const message = (err as Error).message || 'Social login failed.';
+      res.redirect(`/#auth_error=${encodeURIComponent(message)}`);
+    }
   });
 
   // ---- Matches & Balls (M2) ----

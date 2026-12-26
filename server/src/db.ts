@@ -27,12 +27,16 @@ export interface PruneResult {
   deletedChat: number;
 }
 
+export type AuthProvider = 'local' | 'google' | 'facebook' | 'github';
+
 export interface UserRecord {
   id: string;
   email: string;
   name: string;
   password_hash: string;
   role: 'fan' | 'admin';
+  auth_provider?: AuthProvider;
+  avatar_url?: string | null;
   created_at: number;
 }
 
@@ -111,7 +115,19 @@ export class KrikbuzzDB {
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.db.exec('PRAGMA busy_timeout = 5000;');
     this.initSchema();
+    this.migrateUsersTable();
     this.seed();
+  }
+
+  private migrateUsersTable(): void {
+    const cols = this.db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+    const names = new Set(cols.map((c) => c.name));
+    if (!names.has('auth_provider')) {
+      this.db.exec("ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'local';");
+    }
+    if (!names.has('avatar_url')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN avatar_url TEXT;');
+    }
   }
 
   private initSchema(): void {
@@ -122,6 +138,8 @@ export class KrikbuzzDB {
         name TEXT NOT NULL,
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'fan' CHECK (role IN ('fan', 'admin')),
+        auth_provider TEXT NOT NULL DEFAULT 'local',
+        avatar_url TEXT,
         created_at INTEGER NOT NULL
       );
 
@@ -314,24 +332,63 @@ export class KrikbuzzDB {
     name: string;
     passwordHash: string;
     role: 'fan' | 'admin';
+    authProvider?: AuthProvider;
+    avatarUrl?: string | null;
   }): UserRecord {
     const id = input.id || `user-${crypto.randomUUID()}`;
     const email = input.email.toLowerCase().trim();
+    const authProvider = input.authProvider || 'local';
+    const avatarUrl = input.avatarUrl ?? null;
     const createdAt = Date.now();
     this.db
       .prepare(
-        `INSERT INTO users (id, email, name, password_hash, role, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
+        `INSERT INTO users (id, email, name, password_hash, role, auth_provider, avatar_url, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(id, email, input.name.trim(), input.passwordHash, input.role, createdAt);
+      .run(id, email, input.name.trim(), input.passwordHash, input.role, authProvider, avatarUrl, createdAt);
     return {
       id,
       email,
       name: input.name.trim(),
       password_hash: input.passwordHash,
       role: input.role,
+      auth_provider: authProvider,
+      avatar_url: avatarUrl,
       created_at: createdAt,
     };
+  }
+
+  upsertOAuthUser(input: {
+    provider: Exclude<AuthProvider, 'local'>;
+    email: string;
+    name: string;
+    avatarUrl?: string | null;
+  }): UserRecord {
+    const email = input.email.toLowerCase().trim();
+    const existing = this.getUserByEmail(email);
+    if (existing) {
+      // Never allow social OAuth login to silently take over a seeded admin account
+      if (existing.role === 'admin') {
+        throw new Error('Admin accounts must sign in with email and password.');
+      }
+      if (input.avatarUrl && input.avatarUrl !== existing.avatar_url) {
+        this.db
+          .prepare('UPDATE users SET avatar_url = ? WHERE id = ?')
+          .run(input.avatarUrl, existing.id);
+      }
+      return this.getUserById(existing.id)!;
+    }
+
+    // Unguessable placeholder prevents password-based login on OAuth-only accounts
+    const placeholderHash = `oauth:${crypto.randomBytes(32).toString('hex')}`;
+    return this.createUser({
+      email,
+      name: input.name.trim().slice(0, 60) || email.split('@')[0],
+      passwordHash: placeholderHash,
+      role: 'fan',
+      authProvider: input.provider,
+      avatarUrl: input.avatarUrl ?? null,
+    });
   }
 
   getUserByEmail(email: string): UserRecord | null {

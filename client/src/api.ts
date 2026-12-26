@@ -5,6 +5,7 @@ import type {
   InningsSummaryRecord,
   LeaderboardEntry,
   MatchSummary,
+  OAuthProviderInfo,
   PredictionBucket,
   PredictionRecord,
   Scorecard,
@@ -98,6 +99,8 @@ export const api = {
     }),
 
   me: () => request<{ user: User }>('/api/auth/me'),
+
+  getAuthProviders: () => request<{ providers: OAuthProviderInfo[] }>('/api/auth/providers'),
 
   getMatches: () => request<{ matches: MatchSummary[] }>('/api/matches'),
 

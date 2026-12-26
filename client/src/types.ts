@@ -6,7 +6,16 @@ export interface User {
   email: string;
   name: string;
   role: Role;
+  authProvider?: string;
+  avatarUrl?: string | null;
   createdAt: number;
+}
+
+export interface OAuthProviderInfo {
+  id: 'google' | 'facebook' | 'github';
+  name: string;
+  enabled: boolean;
+  envKeys: [string, string];
 }
 
 export interface TeamInfo {

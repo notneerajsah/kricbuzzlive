@@ -23,6 +23,7 @@ export function App() {
   const [selectedMatchId, setSelectedMatchId] = useState<string>('demo');
   const [user, setUser] = useState<User | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [adminOpen, setAdminOpen] = useState(true);
   const [desktopTab, setDesktopTab] = useState<DesktopTab>('live');
   const [mobileTab, setMobileTab] = useState<MobileTab>('live');
@@ -32,8 +33,23 @@ export function App() {
   const [unreadChat, setUnreadChat] = useState(0);
   const lastSeenChatLenRef = useRef(0);
 
-  // Restore session
+  // Restore session (and handle social OAuth callback fragment: #oauth_token=... or #auth_error=...)
   useEffect(() => {
+    const hash = window.location.hash.replace(/^#/, '');
+    if (hash) {
+      const params = new URLSearchParams(hash);
+      const oauthToken = params.get('oauth_token');
+      const oauthError = params.get('auth_error');
+      if (oauthToken) {
+        setStoredToken(oauthToken);
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } else if (oauthError) {
+        setAuthError(oauthError);
+        setAuthOpen(true);
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    }
+
     if (getStoredToken()) {
       api
         .me()
@@ -279,8 +295,15 @@ export function App() {
 
       <AuthModal
         open={authOpen}
-        onClose={() => setAuthOpen(false)}
-        onSuccess={(u) => setUser(u)}
+        initialError={authError}
+        onClose={() => {
+          setAuthOpen(false);
+          setAuthError(null);
+        }}
+        onSuccess={(u) => {
+          setUser(u);
+          setAuthError(null);
+        }}
       />
     </div>
   );

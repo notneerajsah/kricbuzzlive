@@ -287,3 +287,28 @@ test('WebSocket ?since=0 replay is capped to 1 full T20 match (300 balls) with r
   assert.equal(restBalls.status, 200);
   assert.equal((restBalls.body.balls as unknown[]).length, 300);
 });
+
+test('social OAuth endpoints: providers list, unconfigured 501, unknown 404, CSRF state rejection', async () => {
+  const providersRes = await apiJson('/api/auth/providers');
+  assert.equal(providersRes.status, 200);
+  const providers = providersRes.body.providers as Array<{ id: string; enabled: boolean }>;
+  assert.deepEqual(providers.map((p) => p.id), ['google', 'facebook', 'github']);
+
+  const unknownRes = await fetch(`${baseUrl}/api/auth/oauth/unknown`, {
+    headers: { Accept: 'application/json' },
+  });
+  assert.equal(unknownRes.status, 404);
+
+  const unconfiguredRes = await fetch(`${baseUrl}/api/auth/oauth/google`, {
+    headers: { Accept: 'application/json' },
+    redirect: 'manual',
+  });
+  assert.equal(unconfiguredRes.status, 501);
+
+  const forgedCallback = await fetch(
+    `${baseUrl}/api/auth/oauth/google/callback?code=fake&state=forged.sig`,
+    { redirect: 'manual' }
+  );
+  assert.equal(forgedCallback.status, 302);
+  assert.match(forgedCallback.headers.get('location') || '', /#auth_error=/);
+});

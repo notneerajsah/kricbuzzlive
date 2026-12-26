@@ -10,6 +10,8 @@ export interface PublicUser {
   email: string;
   name: string;
   role: Role;
+  authProvider?: string;
+  avatarUrl?: string | null;
   createdAt: number;
 }
 
@@ -108,8 +110,46 @@ export function toPublicUser(user: UserRecord): PublicUser {
     email: user.email,
     name: user.name,
     role: user.role,
+    authProvider: user.auth_provider || 'local',
+    avatarUrl: user.avatar_url ?? null,
     createdAt: user.created_at,
   };
+}
+
+/**
+ * Stateless CSRF-safe OAuth state token (HMAC-SHA256 signed, 5-minute TTL).
+ */
+export function signOAuthState(provider: string): string {
+  const payload = base64UrlEncode(
+    JSON.stringify({
+      p: provider,
+      n: crypto.randomBytes(12).toString('hex'),
+      exp: Math.floor(Date.now() / 1000) + 300,
+    })
+  );
+  const sig = base64UrlEncode(
+    crypto.createHmac('sha256', config.jwtSecret).update(payload).digest()
+  );
+  return `${payload}.${sig}`;
+}
+
+export function verifyOAuthState(state: string, expectedProvider: string): boolean {
+  try {
+    const parts = state.split('.');
+    if (parts.length !== 2) return false;
+    const [payload, sig] = parts;
+    const expectedSig = base64UrlEncode(
+      crypto.createHmac('sha256', config.jwtSecret).update(payload).digest()
+    );
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+    const parsed = JSON.parse(base64UrlDecode(payload)) as { p?: string; exp?: number };
+    const now = Math.floor(Date.now() / 1000);
+    return parsed.p === expectedProvider && typeof parsed.exp === 'number' && parsed.exp >= now;
+  } catch {
+    return false;
+  }
 }
 
 function extractBearerToken(req: Request): string | null {

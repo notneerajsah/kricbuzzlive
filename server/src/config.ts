@@ -96,15 +96,32 @@ const llmMaxBackgroundCallsPerDay = Number.isFinite(rawDailyBgCap) && rawDailyBg
 const llmProviders = detectLLMProviders();
 const primaryLLM: LLMConfig = llmProviders[0] || { provider: 'none', apiKey: '', model: 'grounded-local' };
 
+const publicUrl = (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+
 export const config = {
   port: Number(process.env.PORT || 3000),
   instanceId: process.env.INSTANCE_ID || `node-${process.pid}`,
+  publicUrl,
   dbPath,
   jwtSecret: resolveJwtSecret(dbPath),
   jwtExpiresInSeconds: 60 * 60 * 24 * 7, // 7 days
   adminEmail: (process.env.ADMIN_EMAIL || 'admin@krikbuzz.live').toLowerCase().trim(),
   adminPassword: process.env.ADMIN_PASSWORD || 'Admin@12345',
   adminName: process.env.ADMIN_NAME || 'Match Admin',
+  oauth: {
+    google: {
+      clientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
+      clientSecret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
+    },
+    facebook: {
+      clientId: (process.env.FACEBOOK_APP_ID || '').trim(),
+      clientSecret: (process.env.FACEBOOK_APP_SECRET || '').trim(),
+    },
+    github: {
+      clientId: (process.env.GITHUB_CLIENT_ID || '').trim(),
+      clientSecret: (process.env.GITHUB_CLIENT_SECRET || '').trim(),
+    },
+  },
   simulatorIntervalMs,
   simulatorAutoStart: process.env.SIMULATOR_AUTO_START !== 'false',
   redisUrl: (process.env.REDIS_URL || '').trim(),
