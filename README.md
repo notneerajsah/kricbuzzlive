@@ -131,27 +131,3 @@ npm run test:load      # 50/50 clients received all 5 balls (250 deliveries), av
 ```
 
 *(Note: run `npm run test:contract` without live `GEMINI_API_KEY` or inside an offline environment so live LLM latency doesn't stretch the 5 chat requests past the 10-second sliding window.)*
-
----
-
-## AI Usage Log
-
-### 1. In-App AI Usage (Runtime)
-| Feature | Primary Provider / Model | Fallback Chain | Cost & Safety Guardrails |
-| --- | --- | --- | --- |
-| **Ball-by-ball commentary** (`M6a`) | Google Gemini `gemini-2.5-flash` (`thinkingBudget: 0`) | Groq `openai/gpt-oss-20b` → deterministic `buildFallbackCommentary` | Async/non-blocking; **viewer-gated** (`0` tokens when idle); **max 2 calls/over** (prefers `4`/`6`/`W`); `200/day` background cap; `60s` cooldown on `429`/`404`; numeric verifier |
-| **"Ask the match"** (`M6b`) | Google Gemini `gemini-2.5-flash` (`thinkingBudget: 0`, `maxTokens: 260`) | Groq → deterministic `answerFromFactSheet` | Strict JSON fact sheet, out-of-scope refusal regex + prompt rule, numeric grounding verifier, multi-part response join fix, per-ball LRU cache (`500` entries), `20/60s` rate limit |
-| **Chat moderation** (`M5`) | Fast regex/spam rules → Gemini `gemini-2.5-flash` | Groq → rules verdict | Blocks slurs/profanity/threats/spam immediately at `0` tokens (`HTTP 422`); subtle toxicity checked via Gemini |
-| **Innings summary** (`G2`) | Google Gemini `gemini-2.5-flash` | Groq → 3-highlight grounded builder | Viewer-gated, counts against background daily cap |
-
-### 2. Development AI Usage Log (Engineering)
-This project was built interactively with **Antigravity (Google DeepMind)** as a pair-programming assistant. Key iterations and real issues caught & fixed:
-- **Initial architecture & full-stack build (`25c9a44`–`0cb2800`):** Scaffolded Express 5 + `ws` + `node:sqlite`, cricket scoring engine, ball simulator, React 19 PWA client, Docker Compose + Redis setup, and unit/contract/50-client load tests; organized into 7 staged commits on GitHub.
-- **Seeded commentary score mismatch:** Smoke testing caught seeded opening balls receiving the post-loop scorecard instead of each ball's own snapshot; fixed to pair each ball with its exact delivery snapshot.
-- **Moderation regex boundary bug:** Unit testing caught `\b` missing inflections like `"fucking"`; updated word-boundary patterns to `\w*`.
-- **Retired LLM model names (`276a84b`):** Live API checks found `gemini-2.0-flash` and `llama-3.1-8b-instant` returning HTTP `404`; updated defaults to `gemini-2.5-flash` and `openai/gpt-oss-20b` and added automatic multi-provider fallback.
-- **Lighthouse audit fixes (`83a19b4`):** Added `robots.txt`, non-blocking font preload, path-safe zero-dependency gzip + immutable asset caching, GPU-composited animations, CLS skeleton/banner fixes, and WCAG AA contrast upgrades.
-- **50-day DB & replay hardening (`59b147b`):** Replaced unbounded history with format-aware cycle retention (`10` T20 / `4` ODI), chat capping (`2,000`), WAL truncation, and capped WS replay (`300` T20 / `750` ODI).
-- **Token burn root cause & fix (`3141103`, `bff36af`):** Diagnosed `gemini-2.5-flash` burning ~34k output tokens / 15 min due to default hidden thinking tokens and continuous idle ticks; added `thinkingBudget: 0`, viewer-gating, configurable `2`/over cap, daily background cap, and `429`/`404` cooldown.
-- **15k–100k scaling upgrades (`b9fbce4`):** Added single-serialization WS broadcast, hot RAM replay ring buffer, backpressure thresholds, Redis `HybridRateLimiter`, cross-instance viewer presence, per-ball Ask cache, reconnect jitter, `nginx.conf`, and `docker-compose.scale.yml`.
-- **Production deployment & OAuth (`eb74ec4`, `216028f`, `75341eb`, `74e402f`, `0aa8a1b`):** Added `render.yaml`, live-tested Render deployment, caught & fixed truncated multi-part Gemini replies in `/ask`, trimmed OAuth to Google only, and added Turso Cloud SQLite write-through sync for permanent persistence on Render Free Tier.

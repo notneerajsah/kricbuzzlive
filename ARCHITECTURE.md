@@ -2,7 +2,7 @@
 
 This document describes the system topology, real-time delivery & replay protocol, persistent data model, AI grounding pipeline, and engineering trade-offs behind **Krikbuzz Live**.
 
-For setup, test logins, API contract, feature status, and the AI usage log, see [README.md](./README.md).
+For setup, test logins, API contract, and feature status, see [README.md](./README.md).
 
 ---
 
